@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0a1] - 2026-12-11
+
+First pre-release: the Go core, packaging, and the log store (milestones M1 and M2).
+Consumer groups, the scheduler, pipelines and the full CLI come in later releases.
+
 ### Added — M2: log store
 - `batchloom.open(path, durability="batch"|"os")` returns an `App`; one process may hold a
   store at a time (`StoreLockedError` otherwise; shared multi-process mode comes in M3).
