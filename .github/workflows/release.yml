@@ -2,7 +2,8 @@ name: Release
 
 # Push a tag like v0.1.0a1 to build, test, and publish:
 #   build wheels (5 targets, test suite run against each)
-#   -> TestPyPI -> pip install smoke test on every OS -> PyPI
+#   -> pip install smoke test of those wheels on every OS -> PyPI
+# (A TestPyPI stage can be restored once a TestPyPI trusted publisher exists.)
 # Uploads use PyPI Trusted Publishing (no tokens). See docs/maintainers/releasing.md.
 # Run it by hand (workflow_dispatch) to build and test wheels without publishing.
 
@@ -71,21 +72,10 @@ jobs:
           path: wheelhouse/*.whl
           if-no-files-found: error
 
-  publish-testpypi:
-    if: startsWith(github.ref, 'refs/tags/')
+  smoke:
+    # Install the built wheels with pip on every OS and supported Python, with no Go
+    # on the runner, and use them. (TestPyPI is skipped for now; see releasing.md.)
     needs: wheels
-    runs-on: ubuntu-latest
-    environment: { name: testpypi, url: "https://test.pypi.org/project/batchloom/" }
-    permissions: { id-token: write }
-    steps:
-      - uses: actions/download-artifact@v4
-        with: { pattern: wheel-*, merge-multiple: true, path: dist }
-      - run: ls -l dist
-      - uses: pypa/gh-action-pypi-publish@release/v1
-        with: { repository-url: "https://test.pypi.org/legacy/" }
-
-  smoke-testpypi:
-    needs: publish-testpypi
     name: smoke (${{ matrix.os }}, py${{ matrix.python }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -96,15 +86,12 @@ jobs:
     steps:
       - uses: actions/setup-python@v5
         with: { python-version: "${{ matrix.python }}" }
-      - name: pip install from TestPyPI (no Go on this runner is needed)
+      - uses: actions/download-artifact@v4
+        with: { pattern: wheel-*, merge-multiple: true, path: wheels }
+      - name: pip install the wheel for this platform
         shell: bash
         run: |
-          V="${GITHUB_REF_NAME#v}"
-          for i in 1 2 3 4 5 6 7 8 9 10; do
-            python -m pip install --no-cache-dir --pre --index-url https://test.pypi.org/simple/ \
-              --extra-index-url https://pypi.org/simple/ "batchloom==$V" && break
-            echo "not on the index yet; retrying in 30s"; sleep 30
-          done
+          python -m pip install --no-cache-dir --pre --find-links wheels batchloom
           python -m pip show batchloom
       - name: Use it
         shell: bash
@@ -122,7 +109,8 @@ jobs:
           batchloom version
 
   publish-pypi:
-    needs: smoke-testpypi
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: smoke
     runs-on: ubuntu-latest
     environment: { name: pypi, url: "https://pypi.org/project/batchloom/" }
     permissions: { id-token: write }
