@@ -88,13 +88,21 @@ jobs:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
         python: ["3.9", "3.13"]
     steps:
-      - uses: actions/setup-python@v5
-        with: { python-version: "${{ matrix.python }}" }
+      # uv supplies every Python version on every image (setup-python has no 3.9 for
+      # Ubuntu 26.04); the install itself still uses plain pip.
+      - uses: astral-sh/setup-uv@v6
+      - name: Fresh venv with pip
+        shell: bash
+        run: |
+          uv venv --seed --python ${{ matrix.python }} "$RUNNER_TEMP/smoke"
+          if [ -d "$RUNNER_TEMP/smoke/Scripts" ]; then B="$RUNNER_TEMP/smoke/Scripts"; else B="$RUNNER_TEMP/smoke/bin"; fi
+          echo "$B" >> "$GITHUB_PATH"
       - uses: actions/download-artifact@v4
         with: { pattern: wheel-*, merge-multiple: true, path: wheels }
       - name: pip install the wheel for this platform
         shell: bash
         run: |
+          python -c "import sys; print(sys.executable, sys.version)"
           python -m pip install --no-cache-dir --pre --find-links wheels batchloom
           python -m pip show batchloom
       - name: Use it
