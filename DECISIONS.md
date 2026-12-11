@@ -1,4 +1,4 @@
-# Tidelog — Technical Decisions
+# Tidestream — Technical Decisions
 
 Each entry has a status: **Proposed** (awaiting approval), **Accepted**, or **Superseded by Dn**.
 Changes to the target Python API shape are also recorded here.
@@ -49,7 +49,7 @@ Metadata covers topic configs, consumer-group membership and offsets, pipeline r
 **Status:** Proposed
 ```
 <store>/
-  TIDELOG            # magic + format version (v1) + created_at
+  TIDESTREAM            # magic + format version (v1) + created_at
   LOCK               # store-wide lock (open/upgrade/compaction)
   meta.db            # SQLite metadata (D5)
   topics/<name>/<partition>/<base_offset>.log  .idx
@@ -57,7 +57,7 @@ Metadata covers topic configs, consumer-group membership and offsets, pipeline r
 ```
 - Log record = length, CRC32C, offset, timestamp, key length, key, headers, payload.
 - `.idx` is a sparse offset-to-file-position index, rebuildable from the `.log` file.
-- **Upgrade policy:** a reader opens any format version it knows. A newer on-disk version causes a refusal with `tidelog.errors.IncompatibleStoreError`. Upgrades are explicit (`tidelog upgrade <dir>`), never silent.
+- **Upgrade policy:** a reader opens any format version it knows. A newer on-disk version causes a refusal with `tidestream.errors.IncompatibleStoreError`. Upgrades are explicit (`tidestream upgrade <dir>`), never silent.
 
 ## D7 — Crash safety
 **Status:** Proposed
@@ -73,7 +73,7 @@ At-least-once. Offsets are committed after the handler returns successfully, so 
 **Status:** Proposed
 - Each process opens the store in shared mode. Group coordination state lives in metadata, and every mutation happens under a short exclusive lock on `meta/`.
 - Members register, heartbeat on a configurable interval, and are evicted after `session_timeout`. Assignment is sticky-range and deterministic (sorted member IDs), recomputed with a generation number on membership change.
-- A member polls only partitions it owns in the current generation. A commit from a stale generation is rejected (`tidelog.errors.StaleGenerationError`), which prevents double-processing after a rebalance.
+- A member polls only partitions it owns in the current generation. A commit from a stale generation is rejected (`tidestream.errors.StaleGenerationError`), which prevents double-processing after a rebalance.
 - Local filesystems only. NFS and SMB are documented as unsupported.
 
 ## D10 — Pipelines are traced into a task graph
@@ -85,16 +85,16 @@ At-least-once. Offsets are committed after the handler returns successfully, so 
 
 ## D11 — Execution
 **Status:** Proposed
-- `tidelog.open(dir, executor="thread" | "process", max_workers=N)`, overridable per task (`@app.task(executor="process")`).
+- `tidestream.open(dir, executor="thread" | "process", max_workers=N)`, overridable per task (`@app.task(executor="process")`).
 - **Timeouts:** process tasks are terminated when they time out. Thread tasks are marked `timed_out` and their eventual result is ignored, because Python cannot safely kill a thread. This is documented in the API reference and the FAQ.
 
 ## D12 — Packaging: wheels only for v0.1
 **Status:** Proposed (fixed by the brief)
-No sdist is published, so users never need Go. Building from source (`git clone` with Go 1.26+ and `pip install .`) is documented in CONTRIBUTING.md. Version comes from the git tag via `hatch-vcs`, and `tidelog.__version__` reads it from package metadata, so there is one source of truth.
+No sdist is published, so users never need Go. Building from source (`git clone` with Go 1.26+ and `pip install .`) is documented in CONTRIBUTING.md. Version comes from the git tag via `hatch-vcs`, and `tidestream.__version__` reads it from package metadata, so there is one source of truth.
 
 ## D13 — Future server mode
 **Status:** Proposed
-`tidelog.open(path)` and a future `tidelog.connect(url)` both return an `App` backed by a `Backend` protocol, `_LocalBackend` (ctypes to Go) in v0.1. All public classes talk only to `Backend`, so a network backend can be added without changing the public API.
+`tidestream.open(path)` and a future `tidestream.connect(url)` both return an `App` backed by a `Backend` protocol, `_LocalBackend` (ctypes to Go) in v0.1. All public classes talk only to `Backend`, so a network backend can be added without changing the public API.
 
 ## D14 — macOS minimum is 13.0; export check parses `//export`
 **Status:** Proposed (found during M1, 11 Dec 2026)
@@ -107,5 +107,11 @@ No sdist is published, so users never need Go. Building from source (`git clone`
 **Status:** Proposed (tested 11 Dec 2026)
 - Tested in `python:3.13-alpine` on arm64 and x86_64 with Go 1.27.5. The core builds, and the Go tests pass, but `ctypes.CDLL` refuses the library: `initial-exec TLS resolves to dynamic definition`.
 - Cause: the Go linker gives c-shared libraries initial-exec TLS accesses. glibc tolerates that in a library loaded with dlopen, and musl does not. Go has no flag to change the TLS model. Tracked upstream as golang/go#54805, with the fix proposed in golang/go#71953 (general-dynamic TLS, arm64 first).
-- Consequence: `pip install tidelog` on Alpine fails with "no matching distribution". Alpine users should use a glibc-based image (for example `python:3.x-slim`). On musl, the loader error is rewritten into a `CoreLibraryError` that says this.
+- Consequence: `pip install tidestream` on Alpine fails with "no matching distribution". Alpine users should use a glibc-based image (for example `python:3.x-slim`). On musl, the loader error is rewritten into a `CoreLibraryError` that says this.
 - Revisit when a Go release supports general-dynamic TLS. Adding `musllinux_1_2` x86_64/aarch64 targets to `release.yml` is then a small change. The commands to re-test are in the M1 notes: build and run pytest in `python:3.13-alpine`.
+
+## D16 — Project renamed from Tidelog to Tidestream
+**Status:** Accepted (11 Dec 2026)
+- `tidelog` was registered on PyPI on 11 Dec 2026, 13:36 UTC, by an unrelated project (change data capture from PostgreSQL to DuckDB). PyPI names are first come, first served, and PEP 541 does not cover an active project.
+- Everything is renamed so the names match: the PyPI distribution, `import tidestream`, the `tidestream` CLI, the GitHub repo `LuxDevHQ/tidestream`, the Go module path, the `TIDESTREAM_*` environment variables and the store marker file (`TIDESTREAM`, header `tidestream-store`). Keeping `import tidelog` under another distribution name was rejected, because it would clash with the other project's import name if both were installed.
+- No store or package had been released under the old name, so nothing needs migrating.

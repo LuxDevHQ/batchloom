@@ -11,17 +11,17 @@ from pathlib import Path
 
 import pytest
 
-import tidelog
+import tidestream
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="SIGKILL is POSIX-only")
 
 PUBLISHER = r"""
-import sys, tidelog
-app = tidelog.open(sys.argv[1], durability=sys.argv[2])
+import sys, tidestream
+app = tidestream.open(sys.argv[1], durability=sys.argv[2])
 t = app.topic("t", partitions=2, segment_bytes=16384)
 i = 0
 while True:
-    batch = [tidelog.Record({"i": i + j, "pad": "x" * 200}, partition=(i + j) % 2)
+    batch = [tidestream.Record({"i": i + j, "pad": "x" * 200}, partition=(i + j) % 2)
              for j in range(20)]
     t.publish_many(batch)
     i += 20
@@ -58,7 +58,7 @@ def test_kill9_mid_append_keeps_acknowledged_records(
     proc.stdout.close()
     assert acked > 0, "publisher made no progress before the kill"
 
-    with tidelog.open(store) as app:
+    with tidestream.open(store) as app:
         t = app.topic("t")
         seen: list[int] = []
         for p in range(2):
@@ -115,7 +115,7 @@ def test_torn_tail_after_kill_is_truncated(tmp_path: Path, damage: str) -> None:
             f.seek(size)
             f.write(b"\xff\x00\x00\x00torn-record-bytes")
 
-    with tidelog.open(store) as app:
+    with tidestream.open(store) as app:
         msgs = app.topic("t").poll(0, 0, max_records=100_000)
         values = [m.value["i"] for m in msgs]
         assert values == list(range(0, 2 * len(values), 2))

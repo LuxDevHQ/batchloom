@@ -1,8 +1,8 @@
-# Tidelog
+# Tidestream
 
 **Streams and schedules in one import.**
 
-Tidelog is an embedded, file-backed event log with consumer groups, plus a cron and
+Tidestream is an embedded, file-backed event log with consumer groups, plus a cron and
 event-triggered pipeline scheduler, in one Python package. It needs no server: the
 storage engine is a Go library shipped inside the wheel, and your code stays in Python.
 
@@ -10,9 +10,9 @@ storage engine is a Go library shipped inside the wheel, and your code stays in 
 > implemented yet. Track progress in [CHANGELOG.md](CHANGELOG.md).
 
 ```python
-import tidelog
+import tidestream
 
-app = tidelog.open("./data")
+app = tidestream.open("./data")
 orders = app.topic("orders", partitions=4)
 
 orders.publish({"id": 1, "total": 42.0})
@@ -33,7 +33,7 @@ app.run()
 ## Install
 
 ```bash
-pip install tidelog
+pip install tidestream
 ```
 
 Wheels are published for Linux (x86_64, aarch64), macOS 13+ (x86_64, arm64) and Windows (x86_64),
@@ -42,7 +42,7 @@ Alpine and other musl-based Linux are not supported yet (use a glibc-based image
 `python:3.13-slim`).
 
 ```bash
-tidelog version
+tidestream version
 ```
 
 ## Building from source

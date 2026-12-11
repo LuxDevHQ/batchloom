@@ -1,4 +1,4 @@
-// Package main is the Tidelog core, built as a C shared library
+// Package main is the Tidestream core, built as a C shared library
 // (go build -buildmode=c-shared) and loaded by the Python package via ctypes.
 //
 // Boundary rules (DECISIONS.md D1, D4):

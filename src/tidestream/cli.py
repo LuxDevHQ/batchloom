@@ -1,4 +1,4 @@
-"""The ``tidelog`` command line."""
+"""The ``tidestream`` command line."""
 
 from __future__ import annotations
 
@@ -8,14 +8,14 @@ import platform
 import sys
 from typing import Optional, Sequence
 
-import tidelog
-from tidelog.errors import TidelogError
+import tidestream
+from tidestream.errors import TidestreamError
 
 
 def _cmd_version(args: argparse.Namespace) -> int:
     info = {
-        "tidelog": tidelog.__version__,
-        "core": tidelog.core_version(),
+        "tidestream": tidestream.__version__,
+        "core": tidestream.core_version(),
         "python": platform.python_version(),
         "platform": f"{sys.platform}-{platform.machine()}",
     }
@@ -30,15 +30,15 @@ def _cmd_version(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="tidelog",
-        description="Tidelog: streams and schedules in one import.",
+        prog="tidestream",
+        description="Tidestream: streams and schedules in one import.",
     )
     parser.add_argument(
-        "-V", "--version", action="version", version=f"tidelog {tidelog.__version__}"
+        "-V", "--version", action="version", version=f"tidestream {tidestream.__version__}"
     )
     sub = parser.add_subparsers(dest="command", metavar="<command>")
 
-    p_version = sub.add_parser("version", help="show Tidelog, core and Python versions")
+    p_version = sub.add_parser("version", help="show Tidestream, core and Python versions")
     p_version.add_argument("--json", action="store_true", help="print JSON")
     p_version.set_defaults(func=_cmd_version)
     return parser
@@ -52,8 +52,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
     try:
         result: int = args.func(args)
-    except TidelogError as exc:
-        print(f"tidelog: error: {exc}", file=sys.stderr)
+    except TidestreamError as exc:
+        print(f"tidestream: error: {exc}", file=sys.stderr)
         return 1
     return result
 

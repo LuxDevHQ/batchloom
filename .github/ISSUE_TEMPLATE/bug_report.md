@@ -10,6 +10,6 @@ labels: bug
 
 **How to reproduce** (smallest script that shows it)
 
-**Environment** — output of `tidelog version`:
+**Environment** — output of `tidestream version`:
 ```
 ```

@@ -1,4 +1,4 @@
-module github.com/LuxDevHQ/tidelog/core
+module github.com/LuxDevHQ/tidestream/core
 
 go 1.26.0
 

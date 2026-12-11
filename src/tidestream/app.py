@@ -9,9 +9,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Union
 
-from tidelog import _serde
-from tidelog._backend import Backend, LocalBackend, WireRecord
-from tidelog.errors import InvalidArgumentError
+from tidestream import _serde
+from tidestream._backend import Backend, LocalBackend, WireRecord
+from tidestream.errors import InvalidArgumentError
 
 __all__ = ["App", "Message", "Record", "RecordMetadata", "Topic", "TopicInfo", "open"]
 
@@ -221,7 +221,7 @@ def _topic_info(raw: dict[str, Any]) -> TopicInfo:
 
 
 class App:
-    """An open Tidelog store. Create one with :func:`tidelog.open`.
+    """An open Tidestream store. Create one with :func:`tidestream.open`.
 
     Use it as a context manager, or call :meth:`close`, to release the store's lock.
     """
@@ -240,7 +240,7 @@ class App:
 
     def __repr__(self) -> str:
         state = "closed" if self.closed else "open"
-        return f"<tidelog.App {str(self.path)!r} {state}>"
+        return f"<tidestream.App {str(self.path)!r} {state}>"
 
     def __enter__(self) -> App:
         return self
@@ -265,7 +265,7 @@ class App:
         """Get a topic, creating it on first use.
 
         Settings apply when the topic is created. Asking for different settings
-        for an existing topic raises :class:`~tidelog.errors.InvalidArgumentError`;
+        for an existing topic raises :class:`~tidestream.errors.InvalidArgumentError`;
         leave them out to get the topic as it is.
 
         Args:
@@ -329,14 +329,14 @@ def open(
 
     Args:
         path: a directory. It is created if missing; an existing non-empty
-            directory must already be a Tidelog store.
+            directory must already be a Tidestream store.
         durability: ``"batch"`` (default) syncs to disk after every publish call,
             so published records survive power loss. ``"os"`` leaves flushing to the
             operating system: faster, and records still survive a process crash,
             but recent ones can be lost on power loss.
 
     Only one :class:`App` can have a store open at a time; a second open raises
-    :class:`~tidelog.errors.StoreLockedError`.
+    :class:`~tidestream.errors.StoreLockedError`.
     """
     if durability not in ("batch", "os"):
         raise InvalidArgumentError(f'durability must be "batch" or "os", not {durability!r}')

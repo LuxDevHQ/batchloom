@@ -358,7 +358,7 @@ func TestOpenErrors(t *testing.T) {
 	}
 
 	newer := t.TempDir()
-	os.WriteFile(filepath.Join(newer, markerFile), []byte("tidelog-store\nformat=99\n"), 0o644)
+	os.WriteFile(filepath.Join(newer, markerFile), []byte("tidestream-store\nformat=99\n"), 0o644)
 	if _, err := Open(newer, Options{}); KindOf(err) != KindIncompatibleStore {
 		t.Fatalf("newer format: %v, want IncompatibleStore", err)
 	}

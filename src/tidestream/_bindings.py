@@ -18,7 +18,7 @@ from typing import Any, Optional
 
 import msgpack
 
-from tidelog.errors import (
+from tidestream.errors import (
     CoreError,
     CoreLibraryError,
     CorruptStoreError,
@@ -27,7 +27,7 @@ from tidelog.errors import (
     NotAStoreError,
     StoreClosedError,
     StoreLockedError,
-    TidelogError,
+    TidestreamError,
     TopicExistsError,
     TopicNotFoundError,
 )
@@ -65,7 +65,7 @@ EXPORTS: dict[str, tuple[list[type], Optional[type]]] = {
 }
 
 #: Error kinds sent by the core as a "Kind: message" prefix, and the exception for each.
-_ERROR_KINDS: dict[str, type[TidelogError]] = {
+_ERROR_KINDS: dict[str, type[TidestreamError]] = {
     "InvalidArgument": InvalidArgumentError,
     "TopicNotFound": TopicNotFoundError,
     "TopicExists": TopicExistsError,
@@ -76,7 +76,7 @@ _ERROR_KINDS: dict[str, type[TidelogError]] = {
     "CorruptStore": CorruptStoreError,
 }
 
-_ENV_OVERRIDE = "TIDELOG_CORE_LIB"
+_ENV_OVERRIDE = "TIDESTREAM_CORE_LIB"
 _lock = threading.Lock()
 _lib: Optional[ctypes.CDLL] = None
 
@@ -84,7 +84,7 @@ _lib: Optional[ctypes.CDLL] = None
 def library_path() -> Path:
     """Where the core library is loaded from.
 
-    ``TIDELOG_CORE_LIB`` overrides the default, which is the file next to this module.
+    ``TIDESTREAM_CORE_LIB`` overrides the default, which is the file next to this module.
     """
     override = os.environ.get(_ENV_OVERRIDE)
     if override:
@@ -102,13 +102,13 @@ def open_library(path: Path) -> ctypes.CDLL:
     """Load the library at ``path`` and declare every export's signature."""
     if not path.is_file():
         raise CoreLibraryError(
-            f"Tidelog core library not found at {path}. "
+            f"Tidestream core library not found at {path}. "
             "Install a prebuilt wheel, or build from source with Go 1.26+ on PATH."
         )
     try:
         lib = ctypes.CDLL(str(path))
     except OSError as exc:
-        message = f"could not load Tidelog core library {path}: {exc}"
+        message = f"could not load Tidestream core library {path}: {exc}"
         if "initial-exec TLS" in str(exc):
             message += (
                 ". This happens on musl-based Linux such as Alpine: Go cannot yet build a "
@@ -155,7 +155,7 @@ def check(rc: int, lib: Optional[ctypes.CDLL] = None) -> int:
     raise error_from_message(message or f"core call failed with code {rc} (no message available)")
 
 
-def error_from_message(message: str) -> TidelogError:
+def error_from_message(message: str) -> TidestreamError:
     """Turn a core error message into the matching exception."""
     kind, sep, rest = message.partition(": ")
     cls = _ERROR_KINDS.get(kind) if sep else None

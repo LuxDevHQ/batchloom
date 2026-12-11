@@ -13,7 +13,7 @@ import (
 	"sync"
 	"unsafe"
 
-	"github.com/LuxDevHQ/tidelog/core/internal/store"
+	"github.com/LuxDevHQ/tidestream/core/internal/store"
 	"github.com/vmihailenco/msgpack/v5"
 )
 

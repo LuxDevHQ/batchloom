@@ -1,4 +1,4 @@
-# Contributing to Tidelog
+# Contributing to Tidestream
 
 Thanks for helping. Bug reports, docs fixes and pull requests are all welcome.
 
@@ -11,10 +11,10 @@ You need:
 - [uv](https://docs.astral.sh/uv/)
 
 ```bash
-git clone https://github.com/LuxDevHQ/tidelog
-cd tidelog
-uv sync            # creates .venv, builds the Go core, installs tidelog in editable mode
-uv run tidelog version
+git clone https://github.com/LuxDevHQ/tidestream
+cd tidestream
+uv sync            # creates .venv, builds the Go core, installs tidestream in editable mode
+uv run tidestream version
 ```
 
 `uv sync` rebuilds the core whenever a file under `core/` changes.
@@ -45,7 +45,7 @@ The wheel contains the compiled core for your platform and is tagged
 | Path | What it holds |
 |---|---|
 | `core/` | Go core, built as a C shared library |
-| `src/tidelog/` | Python package; `_bindings.py` declares every core export |
+| `src/tidestream/` | Python package; `_bindings.py` declares every core export |
 | `hatch_build.py` | Build hook that compiles `core/` into the wheel |
 | `tests/` | Python tests (Go tests live next to the Go code) |
 | `docs/` | Documentation site |
