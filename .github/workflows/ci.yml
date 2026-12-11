@@ -89,5 +89,5 @@ jobs:
           if [ -x /tmp/smoke/Scripts/python.exe ]; then PY=/tmp/smoke/Scripts/python.exe; BIN=/tmp/smoke/Scripts; else PY=/tmp/smoke/bin/python; BIN=/tmp/smoke/bin; fi
           uv pip install --python "$PY" dist/*.whl
           cd /tmp
-          "$PY" -c "import tidestream; print(tidestream.__version__); assert tidestream.core_version() == tidestream.__version__"
-          "$BIN/tidestream" version
+          "$PY" -c "import batchloom; print(batchloom.__version__); assert batchloom.core_version() == batchloom.__version__"
+          "$BIN/batchloom" version

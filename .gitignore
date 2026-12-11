@@ -1,8 +1,8 @@
 # Compiled Go core (built by hatch_build.py)
-src/tidestream/_core.so
-src/tidestream/_core.dylib
-src/tidestream/_core.dll
-src/tidestream/_core.h
+src/batchloom/_core.so
+src/batchloom/_core.dylib
+src/batchloom/_core.dll
+src/batchloom/_core.h
 core/*.h
 
 # Python

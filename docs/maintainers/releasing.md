@@ -1,4 +1,4 @@
-# Releasing Tidestream
+# Releasing Batchloom
 
 Releases are built and uploaded by `.github/workflows/release.yml` when a `v*` tag is
 pushed. Uploads use [Trusted Publishing](https://docs.pypi.org/trusted-publishers/):
@@ -12,9 +12,9 @@ GitHub proves its identity to PyPI, so there are no API tokens to store or rotat
 
    | Field | Value |
    |---|---|
-   | PyPI project name | `tidestream` |
+   | PyPI project name | `batchloom` |
    | Owner | `LuxDevHQ` |
-   | Repository name | `tidestream` |
+   | Repository name | `batchloom` |
    | Workflow name | `release.yml` |
    | Environment name | `pypi` |
 
@@ -32,7 +32,7 @@ GitHub proves its identity to PyPI, so there are no API tokens to store or rotat
 1. Update `CHANGELOG.md`: move `[Unreleased]` under the new version.
 2. Tag and push:
    ```bash
-   git tag -a v0.1.0a1 -m "tidestream 0.1.0a1"
+   git tag -a v0.1.0a1 -m "batchloom 0.1.0a1"
    git push origin v0.1.0a1
    ```
 3. Watch the run: wheels for 5 platforms are built and tested, uploaded to TestPyPI,
@@ -42,7 +42,7 @@ GitHub proves its identity to PyPI, so there are no API tokens to store or rotat
 A version number can never be reused on PyPI, even after deleting a release. If anything
 fails after the PyPI upload, fix it and release the next version.
 
-Pre-release tags (`a`, `b`, `rc`) are skipped by `pip install tidestream` unless the user
+Pre-release tags (`a`, `b`, `rc`) are skipped by `pip install batchloom` unless the user
 passes `--pre` or pins the exact version.
 
 ## Dry run

@@ -18,7 +18,8 @@ from typing import Any, Optional
 
 import msgpack
 
-from tidestream.errors import (
+from batchloom.errors import (
+    BatchloomError,
     CoreError,
     CoreLibraryError,
     CorruptStoreError,
@@ -27,7 +28,6 @@ from tidestream.errors import (
     NotAStoreError,
     StoreClosedError,
     StoreLockedError,
-    TidestreamError,
     TopicExistsError,
     TopicNotFoundError,
 )
@@ -65,7 +65,7 @@ EXPORTS: dict[str, tuple[list[type], Optional[type]]] = {
 }
 
 #: Error kinds sent by the core as a "Kind: message" prefix, and the exception for each.
-_ERROR_KINDS: dict[str, type[TidestreamError]] = {
+_ERROR_KINDS: dict[str, type[BatchloomError]] = {
     "InvalidArgument": InvalidArgumentError,
     "TopicNotFound": TopicNotFoundError,
     "TopicExists": TopicExistsError,
@@ -76,7 +76,7 @@ _ERROR_KINDS: dict[str, type[TidestreamError]] = {
     "CorruptStore": CorruptStoreError,
 }
 
-_ENV_OVERRIDE = "TIDESTREAM_CORE_LIB"
+_ENV_OVERRIDE = "BATCHLOOM_CORE_LIB"
 _lock = threading.Lock()
 _lib: Optional[ctypes.CDLL] = None
 
@@ -84,7 +84,7 @@ _lib: Optional[ctypes.CDLL] = None
 def library_path() -> Path:
     """Where the core library is loaded from.
 
-    ``TIDESTREAM_CORE_LIB`` overrides the default, which is the file next to this module.
+    ``BATCHLOOM_CORE_LIB`` overrides the default, which is the file next to this module.
     """
     override = os.environ.get(_ENV_OVERRIDE)
     if override:
@@ -102,13 +102,13 @@ def open_library(path: Path) -> ctypes.CDLL:
     """Load the library at ``path`` and declare every export's signature."""
     if not path.is_file():
         raise CoreLibraryError(
-            f"Tidestream core library not found at {path}. "
+            f"Batchloom core library not found at {path}. "
             "Install a prebuilt wheel, or build from source with Go 1.26+ on PATH."
         )
     try:
         lib = ctypes.CDLL(str(path))
     except OSError as exc:
-        message = f"could not load Tidestream core library {path}: {exc}"
+        message = f"could not load Batchloom core library {path}: {exc}"
         if "initial-exec TLS" in str(exc):
             message += (
                 ". This happens on musl-based Linux such as Alpine: Go cannot yet build a "
@@ -155,7 +155,7 @@ def check(rc: int, lib: Optional[ctypes.CDLL] = None) -> int:
     raise error_from_message(message or f"core call failed with code {rc} (no message available)")
 
 
-def error_from_message(message: str) -> TidestreamError:
+def error_from_message(message: str) -> BatchloomError:
     """Turn a core error message into the matching exception."""
     kind, sep, rest = message.partition(": ")
     cls = _ERROR_KINDS.get(kind) if sep else None

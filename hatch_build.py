@@ -7,7 +7,7 @@ Environment variables:
     GO                         Path to the go executable (default: ``go`` on PATH).
     GOARCH                     Target architecture for cross builds (``amd64``, ``arm64``).
     MACOSX_DEPLOYMENT_TARGET   Minimum macOS version (default ``13.0``, what current Go supports).
-    TIDESTREAM_SKIP_CORE_BUILD If ``1``, reuse an existing src/tidestream/_core.* (CI convenience).
+    BATCHLOOM_SKIP_CORE_BUILD If ``1``, reuse an existing src/batchloom/_core.* (CI convenience).
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
 ROOT = Path(__file__).parent
 CORE_DIR = ROOT / "core"
-PKG_DIR = ROOT / "src" / "tidestream"
+PKG_DIR = ROOT / "src" / "batchloom"
 # A plain str, so type checkers do not treat other-platform branches as unreachable.
 PLATFORM: str = sys.platform
 
@@ -79,15 +79,15 @@ def platform_tag(goarch: str) -> str:
 
 
 def build_core(version: str, goarch: str) -> Path:
-    """Run ``go build -buildmode=c-shared`` and place the library in src/tidestream."""
+    """Run ``go build -buildmode=c-shared`` and place the library in src/batchloom."""
     out = PKG_DIR / library_filename()
-    if os.environ.get("TIDESTREAM_SKIP_CORE_BUILD") == "1" and out.exists():
+    if os.environ.get("BATCHLOOM_SKIP_CORE_BUILD") == "1" and out.exists():
         return out
 
     go = os.environ.get("GO") or shutil.which("go")
     if not go:
         raise RuntimeError(
-            "Building tidestream from source needs Go 1.26 or newer on PATH "
+            "Building batchloom from source needs Go 1.26 or newer on PATH "
             "(or set GO=/path/to/go). "
             "Released wheels already contain the compiled core."
         )
@@ -131,4 +131,4 @@ class CustomBuildHook(BuildHookInterface):  # type: ignore[misc]
         build_data["tag"] = f"py3-none-{platform_tag(goarch)}"
         if version == "standard":
             # The library is git-ignored, so it must be included explicitly.
-            build_data["force_include"][str(lib)] = f"tidestream/{lib.name}"
+            build_data["force_include"][str(lib)] = f"batchloom/{lib.name}"

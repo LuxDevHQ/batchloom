@@ -3,7 +3,7 @@ requires = ["hatchling>=1.27", "hatch-vcs>=0.4"]
 build-backend = "hatchling.build"
 
 [project]
-name = "tidestream"
+name = "batchloom"
 dynamic = ["version"]
 description = "Streams and schedules in one import."
 readme = "README.md"
@@ -33,13 +33,13 @@ classifiers = [
 dependencies = ["msgpack>=1.0"]
 
 [project.urls]
-Homepage = "https://github.com/LuxDevHQ/tidestream"
-Source = "https://github.com/LuxDevHQ/tidestream"
-Issues = "https://github.com/LuxDevHQ/tidestream/issues"
-Changelog = "https://github.com/LuxDevHQ/tidestream/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/LuxDevHQ/batchloom"
+Source = "https://github.com/LuxDevHQ/batchloom"
+Issues = "https://github.com/LuxDevHQ/batchloom/issues"
+Changelog = "https://github.com/LuxDevHQ/batchloom/blob/main/CHANGELOG.md"
 
 [project.scripts]
-tidestream = "tidestream.cli:main"
+batchloom = "batchloom.cli:main"
 
 [dependency-groups]
 dev = [
@@ -56,15 +56,15 @@ source = "vcs"
 raw-options = { fallback_version = "0.0.0" }
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/tidestream"]
-exclude = ["src/tidestream/_core.*"]  # added back by hatch_build.py for the right platform
+packages = ["src/batchloom"]
+exclude = ["src/batchloom/_core.*"]  # added back by hatch_build.py for the right platform
 
 [tool.hatch.build.targets.wheel.hooks.custom]
 path = "hatch_build.py"
 
 [tool.hatch.build.targets.sdist]
 include = ["/core", "/src", "/tests", "/hatch_build.py", "/README.md", "/LICENSE", "/NOTICE", "/CHANGELOG.md"]
-exclude = ["src/tidestream/_core.*"]
+exclude = ["src/batchloom/_core.*"]
 
 [tool.uv]
 # Rebuild the editable install when the Go core changes.
@@ -99,7 +99,7 @@ addopts = ["-ra", "--strict-markers", "--strict-config"]
 xfail_strict = true
 
 [tool.coverage.run]
-source = ["tidestream"]
+source = ["batchloom"]
 branch = true
 
 [tool.coverage.report]

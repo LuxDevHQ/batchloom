@@ -23,10 +23,10 @@ import (
 const FormatVersion = 1
 
 const (
-	markerFile = "TIDESTREAM"
+	markerFile = "BATCHLOOM"
 	lockName   = "LOCK"
 	metaName   = "meta.db"
-	markerHead = "tidestream-store"
+	markerHead = "batchloom-store"
 )
 
 var errLocked = errors.New("locked")
@@ -36,7 +36,7 @@ type Options struct {
 	Durability Durability
 }
 
-// Store is an open Tidestream store directory. It is safe for concurrent use.
+// Store is an open Batchloom store directory. It is safe for concurrent use.
 type Store struct {
 	dir  string
 	opts Options
@@ -108,7 +108,7 @@ func prepareDir(dir string) error {
 		for _, e := range entries {
 			if e.Name() != lockName && !strings.HasPrefix(e.Name(), ".") {
 				return newErr(KindNotAStore,
-					"%s is not empty and is not a Tidestream store (no %s file); refusing to use it", dir, markerFile)
+					"%s is not empty and is not a Batchloom store (no %s file); refusing to use it", dir, markerFile)
 			}
 		}
 		content := fmt.Sprintf("%s\nformat=%d\ncreated_at=%s\n", markerHead, FormatVersion,
@@ -135,7 +135,7 @@ func prepareDir(dir string) error {
 	}
 	if version > FormatVersion {
 		return newErr(KindIncompatibleStore,
-			"store %s uses format version %d; this Tidestream build reads up to version %d. Upgrade Tidestream.",
+			"store %s uses format version %d; this Batchloom build reads up to version %d. Upgrade Batchloom.",
 			dir, version, FormatVersion)
 	}
 	return nil

@@ -1,4 +1,4 @@
-module github.com/LuxDevHQ/tidestream/core
+module github.com/LuxDevHQ/batchloom/core
 
 go 1.26.0
 

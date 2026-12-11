@@ -1,8 +1,8 @@
-"""Backends behind :class:`tidestream.App` (DECISIONS.md D13).
+"""Backends behind :class:`batchloom.App` (DECISIONS.md D13).
 
 Public classes talk only to the :class:`Backend` protocol. v0.1 ships
 :class:`LocalBackend`, which drives the Go core in-process through ctypes; a future
-network backend (``tidestream.connect(url)``) can implement the same protocol.
+network backend (``batchloom.connect(url)``) can implement the same protocol.
 """
 
 from __future__ import annotations
@@ -10,8 +10,8 @@ from __future__ import annotations
 import threading
 from typing import Any, Optional, Protocol
 
-from tidestream import _bindings
-from tidestream.errors import StoreClosedError
+from batchloom import _bindings
+from batchloom.errors import StoreClosedError
 
 # One wire record: [partition, timestamp_ms, attributes, key|None, headers, value]
 WireRecord = list[Any]

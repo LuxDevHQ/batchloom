@@ -1,12 +1,13 @@
-"""Exceptions raised by Tidestream.
+"""Exceptions raised by Batchloom.
 
-Every exception Tidestream raises derives from :class:`TidestreamError`, so one ``except``
+Every exception Batchloom raises derives from :class:`BatchloomError`, so one ``except``
 clause catches them all.
 """
 
 from __future__ import annotations
 
 __all__ = [
+    "BatchloomError",
     "CoreError",
     "CoreLibraryError",
     "CorruptStoreError",
@@ -16,59 +17,58 @@ __all__ = [
     "StaleGenerationError",
     "StoreClosedError",
     "StoreLockedError",
-    "TidestreamError",
     "TopicExistsError",
     "TopicNotFoundError",
 ]
 
 
-class TidestreamError(Exception):
-    """Base class for all Tidestream errors."""
+class BatchloomError(Exception):
+    """Base class for all Batchloom errors."""
 
 
-class CoreLibraryError(TidestreamError, ImportError):
+class CoreLibraryError(BatchloomError, ImportError):
     """The compiled core library is missing or could not be loaded.
 
-    This usually means Tidestream was installed from a source checkout without Go,
+    This usually means Batchloom was installed from a source checkout without Go,
     or the wheel does not match this platform.
     """
 
 
-class CoreError(TidestreamError):
+class CoreError(BatchloomError):
     """The core reported a failure. The message comes from the core."""
 
 
-class IncompatibleStoreError(TidestreamError):
+class IncompatibleStoreError(BatchloomError):
     """The store on disk was written by a newer, unknown format version."""
 
 
-class StaleGenerationError(TidestreamError):
+class StaleGenerationError(BatchloomError):
     """A consumer-group member acted on an assignment that a rebalance has replaced."""
 
 
-class InvalidArgumentError(TidestreamError, ValueError):
+class InvalidArgumentError(BatchloomError, ValueError):
     """An argument was rejected, for example a bad topic name or partition number."""
 
 
-class TopicNotFoundError(TidestreamError, LookupError):
+class TopicNotFoundError(BatchloomError, LookupError):
     """The topic does not exist."""
 
 
-class TopicExistsError(TidestreamError):
+class TopicExistsError(BatchloomError):
     """The topic already exists."""
 
 
-class StoreLockedError(TidestreamError):
+class StoreLockedError(BatchloomError):
     """Another process (or another open handle) already has the store open."""
 
 
-class StoreClosedError(TidestreamError):
+class StoreClosedError(BatchloomError):
     """The store has been closed."""
 
 
-class NotAStoreError(TidestreamError):
-    """The directory exists, is not empty, and is not a Tidestream store."""
+class NotAStoreError(BatchloomError):
+    """The directory exists, is not empty, and is not a Batchloom store."""
 
 
-class CorruptStoreError(TidestreamError):
+class CorruptStoreError(BatchloomError):
     """Store metadata could not be read."""

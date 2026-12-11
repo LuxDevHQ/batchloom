@@ -11,7 +11,7 @@ from typing import Any, Mapping, Optional, Union
 
 import msgpack
 
-from tidestream.errors import InvalidArgumentError
+from batchloom.errors import InvalidArgumentError
 
 # Must match core/internal/store/record.go
 ATTR_VALUE_MSGPACK = 1 << 0

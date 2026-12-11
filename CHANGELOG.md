@@ -7,7 +7,7 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added — M2: log store
-- `tidestream.open(path, durability="batch"|"os")` returns an `App`; one process may hold a
+- `batchloom.open(path, durability="batch"|"os")` returns an `App`; one process may hold a
   store at a time (`StoreLockedError` otherwise; shared multi-process mode comes in M3).
 - `app.topic(name, partitions=, retention=, retention_bytes=, segment_bytes=, segment_age=)`
   gets or creates a topic; changing settings of an existing topic is refused.
@@ -32,14 +32,14 @@ All notable changes to this project are documented here. The format follows
 - M1 scaffold: Go core built as a C shared library (`go build -buildmode=c-shared`)
   exporting `Version`, `LastError` and `FreeBuffer`.
 - Hatch build hook that compiles the core and tags the wheel `py3-none-<platform>`.
-- ctypes bindings (`tidestream._bindings`) with every export's signature declared in one
+- ctypes bindings (`batchloom._bindings`) with every export's signature declared in one
   place, and a test that checks them against the Go `//export` list.
 - Error contract: fallible core calls return a negative code; `LastError(code)` returns
   that call's message, so concurrent threads never read each other's errors.
-- `tidestream.errors` exception hierarchy rooted at `TidestreamError`.
-- `tidestream.__version__`, single-sourced from the git tag via hatch-vcs and compiled
+- `batchloom.errors` exception hierarchy rooted at `BatchloomError`.
+- `batchloom.__version__`, single-sourced from the git tag via hatch-vcs and compiled
   into the core.
-- `tidestream version [--json]` CLI and `python -m tidestream`.
+- `batchloom version [--json]` CLI and `python -m batchloom`.
 - Wheels target macOS 13+ (the minimum current Go supports; DECISIONS.md D14).
 - Clear `CoreLibraryError` on Alpine/musl, where Go shared libraries cannot be loaded yet (D15).
 - CI on Linux, macOS and Windows: ruff, mypy, pytest, `go vet`, `go test -race`, and

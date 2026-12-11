@@ -1,16 +1,16 @@
-"""Tidestream: streams and schedules in one import."""
+"""Batchloom: streams and schedules in one import."""
 
 from __future__ import annotations
 
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _dist_version
 
-from tidestream import errors
-from tidestream._bindings import core_version
-from tidestream.app import App, Message, Record, RecordMetadata, Topic, TopicInfo, open
+from batchloom import errors
+from batchloom._bindings import core_version
+from batchloom.app import App, Message, Record, RecordMetadata, Topic, TopicInfo, open
 
 try:
-    __version__: str = _dist_version("tidestream")
+    __version__: str = _dist_version("batchloom")
 except PackageNotFoundError:  # pragma: no cover - running from an uninstalled checkout
     __version__ = "0.0.0+unknown"
 

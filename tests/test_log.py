@@ -7,9 +7,9 @@ from typing import Iterator
 
 import pytest
 
-import tidestream
-from tidestream import Record
-from tidestream.errors import (
+import batchloom
+from batchloom import Record
+from batchloom.errors import (
     InvalidArgumentError,
     NotAStoreError,
     StoreClosedError,
@@ -19,13 +19,13 @@ from tidestream.errors import (
 
 
 @pytest.fixture
-def app(tmp_path: Path) -> Iterator[tidestream.App]:
-    a = tidestream.open(tmp_path / "store")
+def app(tmp_path: Path) -> Iterator[batchloom.App]:
+    a = batchloom.open(tmp_path / "store")
     yield a
     a.close()
 
 
-def test_publish_and_poll_round_trip(app: tidestream.App) -> None:
+def test_publish_and_poll_round_trip(app: batchloom.App) -> None:
     orders = app.topic("orders")
     meta = orders.publish({"id": 1, "total": 42.5, "items": ["a", "b"]})
     assert (meta.topic, meta.partition, meta.offset) == ("orders", 0, 0)
@@ -43,31 +43,31 @@ def test_publish_and_poll_round_trip(app: tidestream.App) -> None:
     "value",
     [b"raw bytes", b"", "text", 7, 3.5, None, True, [1, [2, 3]], {"nested": {"x": b"\x00"}}],
 )
-def test_value_types_round_trip(app: tidestream.App, value: object) -> None:
+def test_value_types_round_trip(app: batchloom.App, value: object) -> None:
     t = app.topic("t")
     t.publish(value)
     assert t.poll()[0].value == value
 
 
-def test_bytearray_and_memoryview_are_stored_raw(app: tidestream.App) -> None:
+def test_bytearray_and_memoryview_are_stored_raw(app: batchloom.App) -> None:
     t = app.topic("t")
     t.publish_many([bytearray(b"ab"), memoryview(b"cd")])
     assert [m.value for m in t.poll()] == [b"ab", b"cd"]
 
 
-def test_aware_datetime_values_round_trip(app: tidestream.App) -> None:
+def test_aware_datetime_values_round_trip(app: batchloom.App) -> None:
     t = app.topic("t")
     when = dt.datetime(2026, 1, 2, 3, 4, 5, tzinfo=dt.timezone.utc)
     t.publish({"at": when})
     assert t.poll()[0].value == {"at": when}
 
 
-def test_unserializable_value_is_rejected(app: tidestream.App) -> None:
+def test_unserializable_value_is_rejected(app: batchloom.App) -> None:
     with pytest.raises(InvalidArgumentError, match="msgpack"):
         app.topic("t").publish(object())
 
 
-def test_keys_headers_and_timestamps(app: tidestream.App) -> None:
+def test_keys_headers_and_timestamps(app: batchloom.App) -> None:
     t = app.topic("t")
     when = dt.datetime(2025, 6, 1, tzinfo=dt.timezone.utc)
     t.publish(b"v", key="user-1", headers={"trace": "abc", "bin": b"\x01"}, timestamp=when)
@@ -80,7 +80,7 @@ def test_keys_headers_and_timestamps(app: tidestream.App) -> None:
     assert c.key == ""
 
 
-def test_same_key_same_partition(app: tidestream.App) -> None:
+def test_same_key_same_partition(app: batchloom.App) -> None:
     t = app.topic("t", partitions=4)
     parts = {t.publish(i, key="customer-9").partition for i in range(20)}
     assert len(parts) == 1
@@ -88,7 +88,7 @@ def test_same_key_same_partition(app: tidestream.App) -> None:
     assert spread == {0, 1, 2, 3}
 
 
-def test_explicit_partition(app: tidestream.App) -> None:
+def test_explicit_partition(app: batchloom.App) -> None:
     t = app.topic("t", partitions=3)
     assert t.publish("x", partition=2).partition == 2
     assert t.poll(partition=2)[0].value == "x"
@@ -98,7 +98,7 @@ def test_explicit_partition(app: tidestream.App) -> None:
         t.publish("x", partition=-1)
 
 
-def test_publish_many_mixed_and_ordered(app: tidestream.App) -> None:
+def test_publish_many_mixed_and_ordered(app: batchloom.App) -> None:
     t = app.topic("t")
     metas = t.publish_many([{"n": 0}, Record({"n": 1}, key="k"), b"two"])
     assert [m.offset for m in metas] == [0, 1, 2]
@@ -106,7 +106,7 @@ def test_publish_many_mixed_and_ordered(app: tidestream.App) -> None:
     assert t.publish_many([]) == []
 
 
-def test_poll_paging_and_limits(app: tidestream.App) -> None:
+def test_poll_paging_and_limits(app: batchloom.App) -> None:
     t = app.topic("t")
     t.publish_many(range(1000))
     seen: list[int] = []
@@ -125,10 +125,10 @@ def test_poll_paging_and_limits(app: tidestream.App) -> None:
 
 
 def test_data_survives_reopen(tmp_path: Path) -> None:
-    with tidestream.open(tmp_path / "s") as app:
+    with batchloom.open(tmp_path / "s") as app:
         app.topic("a", partitions=2).publish_many(Record(i, partition=i % 2) for i in range(10))
         app.topic("b")
-    with tidestream.open(tmp_path / "s") as app:
+    with batchloom.open(tmp_path / "s") as app:
         assert app.topics() == ["a", "b"]
         a = app.topic("a")
         assert a.partitions == 2
@@ -136,7 +136,7 @@ def test_data_survives_reopen(tmp_path: Path) -> None:
         assert a.offsets() == [(0, 5), (0, 5)]
 
 
-def test_topic_settings_are_checked_on_reuse(app: tidestream.App) -> None:
+def test_topic_settings_are_checked_on_reuse(app: batchloom.App) -> None:
     app.topic("t", partitions=2, retention=dt.timedelta(hours=1))
     assert app.topic("t").partitions == 2
     assert app.topic("t", retention=3600).partitions == 2
@@ -146,7 +146,7 @@ def test_topic_settings_are_checked_on_reuse(app: tidestream.App) -> None:
         app.topic("t", retention="forever")
 
 
-def test_topic_info(app: tidestream.App) -> None:
+def test_topic_info(app: batchloom.App) -> None:
     t = app.topic("t", partitions=2, retention="forever", retention_bytes=10_000_000)
     t.publish("x", partition=1)
     info = t.info()
@@ -169,18 +169,18 @@ def test_topic_info(app: tidestream.App) -> None:
         {"segment_age": "1d"},
     ],
 )
-def test_bad_topic_settings(app: tidestream.App, kwargs: dict[str, object]) -> None:
+def test_bad_topic_settings(app: batchloom.App, kwargs: dict[str, object]) -> None:
     with pytest.raises(InvalidArgumentError):
         app.topic("t", **kwargs)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("name", ["", "a/b", "..", "x" * 201, "spaces here"])
-def test_bad_topic_names(app: tidestream.App, name: str) -> None:
+def test_bad_topic_names(app: batchloom.App, name: str) -> None:
     with pytest.raises(InvalidArgumentError):
         app.topic(name)
 
 
-def test_bad_arguments(app: tidestream.App) -> None:
+def test_bad_arguments(app: batchloom.App) -> None:
     t = app.topic("t")
     with pytest.raises(InvalidArgumentError, match="key"):
         t.publish("x", key=5)  # type: ignore[arg-type]
@@ -189,10 +189,10 @@ def test_bad_arguments(app: tidestream.App) -> None:
     with pytest.raises(InvalidArgumentError, match="timezone"):
         t.publish("x", timestamp=dt.datetime(2026, 1, 1))
     with pytest.raises(InvalidArgumentError):
-        tidestream.open(app.path, durability="sometimes")
+        batchloom.open(app.path, durability="sometimes")
 
 
-def test_retention_by_size(app: tidestream.App) -> None:
+def test_retention_by_size(app: batchloom.App) -> None:
     t = app.topic("t", segment_bytes=1024, retention_bytes=4096, retention="forever")
     t.publish_many(b"x" * 100 for _ in range(200))
     assert app.enforce_retention() > 0
@@ -203,11 +203,11 @@ def test_retention_by_size(app: tidestream.App) -> None:
 
 def test_retention_by_time_runs_on_open(tmp_path: Path) -> None:
     old = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=2)
-    with tidestream.open(tmp_path / "s") as app:
+    with batchloom.open(tmp_path / "s") as app:
         t = app.topic("t", segment_bytes=1024, retention=dt.timedelta(days=1))
         t.publish_many(Record(b"x" * 100, timestamp=old) for _ in range(100))
         t.publish(b"fresh")
-    with tidestream.open(tmp_path / "s") as app:
+    with batchloom.open(tmp_path / "s") as app:
         msgs = app.topic("t").poll()
         assert msgs[0].value == b"x" * 100 or msgs[0].value == b"fresh"
         start, end = app.topic("t").offsets()[0]
@@ -215,34 +215,34 @@ def test_retention_by_time_runs_on_open(tmp_path: Path) -> None:
 
 
 def test_store_lock_and_close(tmp_path: Path) -> None:
-    app = tidestream.open(tmp_path / "s")
+    app = batchloom.open(tmp_path / "s")
     with pytest.raises(StoreLockedError):
-        tidestream.open(tmp_path / "s")
+        batchloom.open(tmp_path / "s")
     t = app.topic("t")
     app.close()
     app.close()  # idempotent
     assert app.closed
     with pytest.raises(StoreClosedError):
         t.publish("x")
-    with tidestream.open(tmp_path / "s") as again:  # lock was released
+    with batchloom.open(tmp_path / "s") as again:  # lock was released
         assert again.topics() == ["t"]
 
 
 def test_refuses_non_store_directory(tmp_path: Path) -> None:
     (tmp_path / "notes.txt").write_text("mine")
     with pytest.raises(NotAStoreError):
-        tidestream.open(tmp_path)
+        batchloom.open(tmp_path)
 
 
-def test_unknown_topic_info(app: tidestream.App) -> None:
-    from tidestream._backend import LocalBackend
+def test_unknown_topic_info(app: batchloom.App) -> None:
+    from batchloom._backend import LocalBackend
 
     assert isinstance(app._backend, LocalBackend)
     with pytest.raises(TopicNotFoundError):
         app._backend.topic_info("nope")
 
 
-def test_concurrent_publishers_threads(app: tidestream.App) -> None:
+def test_concurrent_publishers_threads(app: batchloom.App) -> None:
     t = app.topic("t")
     errors: list[BaseException] = []
 
@@ -265,6 +265,6 @@ def test_concurrent_publishers_threads(app: tidestream.App) -> None:
         assert [m.value["i"] for m in msgs if m.value["w"] == n] == list(range(50))
 
 
-def test_repr(app: tidestream.App) -> None:
+def test_repr(app: batchloom.App) -> None:
     assert "open" in repr(app)
     assert repr(app.topic("t", partitions=2)) == "<Topic 't' partitions=2>"

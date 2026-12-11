@@ -7,8 +7,8 @@ from typing import Any, Optional
 
 import pytest
 
-from tidestream import _bindings
-from tidestream.errors import CoreError, CoreLibraryError, TidestreamError
+from batchloom import _bindings
+from batchloom.errors import BatchloomError, CoreError, CoreLibraryError
 
 CORE_DIR = Path(__file__).resolve().parents[1] / "core"
 
@@ -102,24 +102,24 @@ def test_musl_tls_failure_explains_alpine(monkeypatch: pytest.MonkeyPatch, tmp_p
         _bindings.open_library(lib)
 
 
-def test_core_library_error_is_an_import_error_and_tidestream_error() -> None:
+def test_core_library_error_is_an_import_error_and_batchloom_error() -> None:
     assert issubclass(CoreLibraryError, ImportError)
-    assert issubclass(CoreLibraryError, TidestreamError)
+    assert issubclass(CoreLibraryError, BatchloomError)
 
 
 def test_env_override_selects_library_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("TIDESTREAM_CORE_LIB", str(tmp_path / "x"))
+    monkeypatch.setenv("BATCHLOOM_CORE_LIB", str(tmp_path / "x"))
     assert _bindings.library_path() == tmp_path / "x"
 
 
 def test_import_does_not_load_the_core(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """`import tidestream` and `__version__` must work even if the library is unusable."""
+    """`import batchloom` and `__version__` must work even if the library is unusable."""
     import subprocess
     import sys
 
-    env = {"TIDESTREAM_CORE_LIB": str(tmp_path / "missing.so")}
+    env = {"BATCHLOOM_CORE_LIB": str(tmp_path / "missing.so")}
     out = subprocess.run(
-        [sys.executable, "-c", "import tidestream; print(tidestream.__version__)"],
+        [sys.executable, "-c", "import batchloom; print(batchloom.__version__)"],
         env={**__import__("os").environ, **env},
         capture_output=True,
         text=True,
