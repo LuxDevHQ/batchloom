@@ -52,7 +52,7 @@ jobs:
       - uses: actions/setup-go@v5
         if: runner.os != 'Linux'  # Linux builds run in a manylinux container (see before-all)
         with: { go-version: "${{ env.GO_VERSION }}", cache: false }
-      - uses: pypa/cibuildwheel@v3
+      - uses: pypa/cibuildwheel@v4.3.5
         env:
           # The wheel is py3-none-<platform> (D2): build it once, with one CPython.
           CIBW_BUILD: "cp313-*"
@@ -64,6 +64,10 @@ jobs:
             | tar -C /usr/local -xz
           CIBW_ENVIRONMENT_LINUX: PATH=/usr/local/go/bin:$PATH
           CIBW_ENVIRONMENT_MACOS: MACOSX_DEPLOYMENT_TARGET=13.0
+          # The core is loaded with ctypes and links only system libraries, so there is
+          # nothing for delvewheel to bundle, and the wheel is not abi3.
+          CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: ""
+          CIBW_AUDIT_COMMAND: ""
           CIBW_TEST_REQUIRES: pytest
           CIBW_TEST_COMMAND: pytest {project}/tests -q -p no:cacheprovider
       - uses: actions/upload-artifact@v4
