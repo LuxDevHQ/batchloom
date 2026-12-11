@@ -1,0 +1,30 @@
+# Compiled Go core (built by hatch_build.py)
+src/tidelog/_core.so
+src/tidelog/_core.dylib
+src/tidelog/_core.dll
+src/tidelog/_core.h
+core/*.h
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+dist/
+build/
+wheelhouse/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Docs
+site/
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/

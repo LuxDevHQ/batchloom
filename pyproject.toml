@@ -1,0 +1,107 @@
+[build-system]
+requires = ["hatchling>=1.27", "hatch-vcs>=0.4"]
+build-backend = "hatchling.build"
+
+[project]
+name = "tidelog"
+dynamic = ["version"]
+description = "Streams and schedules in one import."
+readme = "README.md"
+requires-python = ">=3.9"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "[AUTHOR]" }]  # open item O4
+keywords = ["streaming", "scheduler", "pipelines", "log", "cron", "data-engineering"]
+classifiers = [
+  "Development Status :: 2 - Pre-Alpha",
+  "Intended Audience :: Developers",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Go",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: System :: Distributed Computing",
+  "Typing :: Typed",
+]
+dependencies = ["msgpack>=1.0"]
+
+[project.urls]
+Homepage = "https://github.com/LuxDevHQ/tidelog"
+Source = "https://github.com/LuxDevHQ/tidelog"
+Issues = "https://github.com/LuxDevHQ/tidelog/issues"
+Changelog = "https://github.com/LuxDevHQ/tidelog/blob/main/CHANGELOG.md"
+
+[project.scripts]
+tidelog = "tidelog.cli:main"
+
+[dependency-groups]
+dev = [
+  "pytest>=8",
+  "pytest-cov>=5",
+  "mypy>=1.10",
+  "ruff>=0.6",
+]
+
+# --- build -----------------------------------------------------------------
+
+[tool.hatch.version]
+source = "vcs"
+raw-options = { fallback_version = "0.0.0" }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tidelog"]
+exclude = ["src/tidelog/_core.*"]  # added back by hatch_build.py for the right platform
+
+[tool.hatch.build.targets.wheel.hooks.custom]
+path = "hatch_build.py"
+
+[tool.hatch.build.targets.sdist]
+include = ["/core", "/src", "/tests", "/hatch_build.py", "/README.md", "/LICENSE", "/NOTICE", "/CHANGELOG.md"]
+exclude = ["src/tidelog/_core.*"]
+
+[tool.uv]
+# Rebuild the editable install when the Go core changes.
+cache-keys = [{ file = "pyproject.toml" }, { file = "hatch_build.py" }, { file = "core/**/*.go" }, { file = "core/go.mod" }, { git = { commit = true, tags = true } }]
+
+# --- quality ---------------------------------------------------------------
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "PT", "C4"]
+ignore = [
+  "UP006", "UP007", "UP035", "UP045",  # keep typing.Optional etc. readable on 3.9
+  "PT018",  # compound asserts are fine in tests
+]
+
+[tool.mypy]
+strict = true
+files = ["src", "tests", "hatch_build.py"]
+warn_unreachable = true
+
+[[tool.mypy.overrides]]
+module = ["hatchling.*", "msgpack"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+xfail_strict = true
+
+[tool.coverage.run]
+source = ["tidelog"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false

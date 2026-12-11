@@ -1,0 +1,132 @@
+name: Release
+
+# Push a tag like v0.1.0a1 to build, test, and publish:
+#   build wheels (5 targets, test suite run against each)
+#   -> TestPyPI -> pip install smoke test on every OS -> PyPI
+# Uploads use PyPI Trusted Publishing (no tokens). See docs/maintainers/releasing.md.
+# Run it by hand (workflow_dispatch) to build and test wheels without publishing.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.27.5"
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Refuse placeholder metadata
+        run: |
+          if grep -rn '\[AUTHOR\]' pyproject.toml NOTICE; then
+            echo "::error::Replace [AUTHOR] before releasing (PLAN.md open item O4)."; exit 1
+          fi
+      - name: Tag matches a PEP 440 version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          python3 -c "import re,sys; v=sys.argv[1]; sys.exit(0 if re.fullmatch(r'\d+\.\d+\.\d+((a|b|rc)\d+)?', v) else 'bad tag: '+v)" "${GITHUB_REF_NAME#v}"
+
+  wheels:
+    needs: preflight
+    name: wheel (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64,  os: ubuntu-latest,    archs: x86_64 }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm, archs: aarch64 }
+          - { name: macos-arm64,   os: macos-latest,     archs: arm64 }
+          - { name: macos-x86_64,  os: macos-latest,     archs: x86_64 }  # cross-built, tested under Rosetta
+          - { name: windows-amd64, os: windows-latest,   archs: AMD64 }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }  # hatch-vcs reads the version from the tag
+      - uses: actions/setup-go@v5
+        if: runner.os != 'Linux'  # Linux builds run in a manylinux container (see before-all)
+        with: { go-version: "${{ env.GO_VERSION }}", cache: false }
+      - uses: pypa/cibuildwheel@v3
+        env:
+          # The wheel is py3-none-<platform> (D2): build it once, with one CPython.
+          CIBW_BUILD: "cp313-*"
+          CIBW_SKIP: "*-musllinux_*"  # D15
+          CIBW_ARCHS: ${{ matrix.archs }}
+          CIBW_BEFORE_ALL_LINUX: >
+            git config --global --add safe.directory '*' &&
+            curl -sSfL https://go.dev/dl/go${{ env.GO_VERSION }}.linux-$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz
+            | tar -C /usr/local -xz
+          CIBW_ENVIRONMENT_LINUX: PATH=/usr/local/go/bin:$PATH
+          CIBW_ENVIRONMENT_MACOS: MACOSX_DEPLOYMENT_TARGET=13.0
+          CIBW_TEST_REQUIRES: pytest
+          CIBW_TEST_COMMAND: pytest {project}/tests -q -p no:cacheprovider
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.name }}
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+
+  publish-testpypi:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: wheels
+    runs-on: ubuntu-latest
+    environment: { name: testpypi, url: "https://test.pypi.org/project/tidelog/" }
+    permissions: { id-token: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { pattern: wheel-*, merge-multiple: true, path: dist }
+      - run: ls -l dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with: { repository-url: "https://test.pypi.org/legacy/" }
+
+  smoke-testpypi:
+    needs: publish-testpypi
+    name: smoke (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+        python: ["3.9", "3.13"]
+    steps:
+      - uses: actions/setup-python@v5
+        with: { python-version: "${{ matrix.python }}" }
+      - name: pip install from TestPyPI (no Go on this runner is needed)
+        shell: bash
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            python -m pip install --no-cache-dir --pre --index-url https://test.pypi.org/simple/ \
+              --extra-index-url https://pypi.org/simple/ "tidelog==$V" && break
+            echo "not on the index yet; retrying in 30s"; sleep 30
+          done
+          python -m pip show tidelog
+      - name: Use it
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          python - <<'PY'
+          import tempfile, tidelog
+          assert tidelog.core_version() == tidelog.__version__
+          with tidelog.open(tempfile.mkdtemp()) as app:
+              t = app.topic("smoke", partitions=2)
+              t.publish({"ok": True}, key="k")
+              assert sum(len(t.poll(p)) for p in range(2)) == 1
+          print("smoke ok", tidelog.__version__)
+          PY
+          tidelog version
+
+  publish-pypi:
+    needs: smoke-testpypi
+    runs-on: ubuntu-latest
+    environment: { name: pypi, url: "https://pypi.org/project/tidelog/" }
+    permissions: { id-token: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { pattern: wheel-*, merge-multiple: true, path: dist }
+      - uses: pypa/gh-action-pypi-publish@release/v1
