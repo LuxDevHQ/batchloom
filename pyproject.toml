@@ -34,6 +34,7 @@ dependencies = ["msgpack>=1.0"]
 
 [project.urls]
 Homepage = "https://github.com/LuxDevHQ/batchloom"
+Documentation = "https://github.com/LuxDevHQ/batchloom#readme"
 Source = "https://github.com/LuxDevHQ/batchloom"
 Issues = "https://github.com/LuxDevHQ/batchloom/issues"
 Changelog = "https://github.com/LuxDevHQ/batchloom/blob/main/CHANGELOG.md"

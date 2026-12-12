@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0a2] - 2026-12-12
+
+Documentation release: no code changes.
+
+### Changed
+- The README, which is also the PyPI project page, now documents the API that ships in
+  this release, with tested examples. Consumer groups and pipelines are listed under the
+  roadmap as planned, not as working.
+- Added a Documentation link to the package metadata.
+
 ## [0.1.0a1] - 2026-12-11
 
 First pre-release: the Go core, packaging, and the log store (milestones M1 and M2).
