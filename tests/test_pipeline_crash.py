@@ -18,8 +18,9 @@ store, log = sys.argv[1], sys.argv[2]
 app = batchloom.open(store)
 
 def note(what):
-    with open(log, "a") as f:
-        f.write(f"{what} {os.getpid()}\n")
+    # One file per process: appends from two processes to one file are not atomic on Windows.
+    with open(f"{log}.{os.getpid()}", "a") as f:
+        f.write(f"{what} {os.getpid()} {time.time_ns()}\n")
 
 @app.task
 def extract():
@@ -44,6 +45,7 @@ def etl():
     load(slow(extract()))
 
 if __name__ == "__main__":
+    note("ready")
     app.run(tick_interval=0.1, task_lease=1.5)
 """
 
@@ -58,17 +60,25 @@ def start(tmp_path: Path, slow: float) -> subprocess.Popen[bytes]:
 
 
 def events(tmp_path: Path) -> list[tuple[str, int]]:
-    path = tmp_path / "log.txt"
-    if not path.exists():
-        return []
-    return [(w, int(p)) for w, p in (line.split() for line in path.read_text().splitlines())]
+    """(event, pid) from every worker's log, in time order."""
+    rows = [
+        (int(ns), w, int(p))
+        for path in tmp_path.glob("log.txt.*")
+        for w, p, ns in (line.split() for line in path.read_text().splitlines())
+    ]
+    return [(w, p) for _, w, p in sorted(rows) if w != "ready"]
 
 
-def wait_until(cond, timeout: float = 60) -> None:  # type: ignore[no-untyped-def]
+def ready(tmp_path: Path) -> int:
+    """How many workers have reached ``app.run()``."""
+    return sum("ready" in p.read_text() for p in tmp_path.glob("log.txt.*"))
+
+
+def wait_until(cond, timeout: float = 60, detail=lambda: "") -> None:  # type: ignore[no-untyped-def]
     deadline = time.monotonic() + timeout
     while not cond():
         if time.monotonic() > deadline:
-            raise AssertionError("timed out")
+            raise AssertionError(f"timed out after {timeout}s; {detail()}")
         time.sleep(0.05)
 
 
@@ -88,14 +98,20 @@ def test_kill9_mid_pipeline_does_not_rerun_finished_tasks(tmp_path: Path) -> Non
     app = connect(tmp_path)
     try:
         rid = app.trigger("etl")
-        wait_until(lambda: [w for w, _ in events(tmp_path)] == ["extract", "slow-start"])
+        wait_until(
+            lambda: [w for w, _ in events(tmp_path)] == ["extract", "slow-start"],
+            detail=lambda: f"log={events(tmp_path)} worker exit={first.poll()}",
+        )
         if sys.platform == "win32":
             first.kill()
         else:
             os.kill(first.pid, signal.SIGKILL)
         first.wait()
         second = start(tmp_path, slow=0)
-        wait_until(lambda: app.run_info(rid).done)
+        wait_until(
+            lambda: app.run_info(rid).done,
+            detail=lambda: f"run={app.run_info(rid)} log={events(tmp_path)}",
+        )
         info = app.run_info(rid)
         assert info.status == "success"
         attempts = {t.task: t.attempt for t in info.tasks}
@@ -118,12 +134,25 @@ def test_kill9_mid_pipeline_does_not_rerun_finished_tasks(tmp_path: Path) -> Non
 
 
 def test_two_schedulers_never_duplicate_runs_or_tasks(tmp_path: Path) -> None:
-    procs = [start(tmp_path, slow=0.05), start(tmp_path, slow=0.05)]
+    procs = [start(tmp_path, slow=0.3), start(tmp_path, slow=0.3)]
     app = connect(tmp_path)
     try:
+        # Both schedulers must be running before the work arrives, or one could take it all.
+        wait_until(
+            lambda: ready(tmp_path) == 2, detail=lambda: f"exits={[p.poll() for p in procs]}"
+        )
         ids = [app.trigger("etl") for _ in range(20)]
-        wait_until(lambda: all(app.run_info(i).done for i in ids))
+        wait_until(
+            lambda: all(app.run_info(i).done for i in ids),
+            detail=lambda: f"exits={[p.poll() for p in procs]} log={events(tmp_path)[-6:]}",
+        )
         assert {app.run_info(i).status for i in ids} == {"success"}
+        # Each task claimed once, by one scheduler, in every run.
+        assert {(t.task, t.attempt) for i in ids for t in app.run_info(i).tasks} == {
+            ("extract", 1),
+            ("slow", 1),
+            ("load", 1),
+        }
         log = events(tmp_path)
         assert [w for w, _ in log].count("extract") == 20
         assert [w for w, _ in log].count("load") == 20
