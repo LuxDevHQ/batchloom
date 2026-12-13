@@ -11,6 +11,12 @@ All notable changes to this project are documented here. The format follows
 Consumer groups across processes (M3) and the pipeline scheduler (M4).
 
 ### Fixed
+- Several processes creating the same new store at once could fail with `NotAStoreError`
+  (one saw the other's half-created directory) or `SQLITE_BUSY`. Creating a store now holds
+  the LOCK file exclusively and sets up `meta.db` before the marker is written; opening an
+  existing store never waits for its users. Tested with concurrent creators, a creator
+  that crashed midway, and a marker deleted under a store in use (bounded wait, then
+  `StoreLockedError`).
 - Windows: a process task whose child process died while importing the main module (for
   example, a script without an `if __name__ == "__main__":` guard) waited forever instead
   of failing with an explanation.

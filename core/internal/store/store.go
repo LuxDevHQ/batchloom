@@ -74,7 +74,8 @@ func Open(dir string, opts Options) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := lockFile(lock, false, false); err != nil {
+	// Wait out a process that holds LOCK exclusively while it creates the store.
+	if err := lockWithin(lock, false, createLockWait, nil); err != nil {
 		lock.Close()
 		if errors.Is(err, errLocked) {
 			return nil, newErr(KindStoreLocked, "store %s is locked for maintenance by another process", abs)
@@ -105,34 +106,123 @@ func prepareDir(dir string) error {
 	marker := filepath.Join(dir, markerFile)
 	data, err := os.ReadFile(marker)
 	if errors.Is(err, os.ErrNotExist) {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			return err
-		}
-		for _, e := range entries {
-			if e.Name() != lockName && !strings.HasPrefix(e.Name(), ".") {
-				return newErr(KindNotAStore,
-					"%s is not empty and is not a Batchloom store (no %s file); refusing to use it", dir, markerFile)
-			}
-		}
-		content := fmt.Sprintf("%s\nformat=%d\ncreated_at=%s\n", markerHead, FormatVersion,
-			time.Now().UTC().Format(time.RFC3339))
-		tmp := marker + ".tmp"
-		if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
-			return err
-		}
-		if f, err := os.Open(tmp); err == nil {
-			_ = syncFile(f)
-			f.Close()
-		}
-		if err := os.Rename(tmp, marker); err != nil {
-			return err
-		}
-		return syncDir(dir)
+		data, err = createStore(dir, marker)
 	}
 	if err != nil {
 		return err
 	}
+	return checkMarker(dir, marker, data)
+}
+
+// createStore writes the marker of a new store, or returns the marker another process
+// wrote meanwhile. Creation holds the LOCK file exclusively, so that a process opening
+// the store at the same time never sees a half-created directory (a marker being
+// renamed into place, a new meta.db) and refuses it as "not a Batchloom store". The
+// lock is taken only when the marker is missing, so opening an existing store never
+// waits for its users.
+func createStore(dir, marker string) ([]byte, error) {
+	lock, err := os.OpenFile(filepath.Join(dir, lockName), os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Close()
+	// Bounded: if the marker of a store in use was deleted, the users' shared locks
+	// would make a blocking wait last forever.
+	var created []byte
+	err = lockWithin(lock, true, createLockWait, func() bool {
+		data, err := os.ReadFile(marker)
+		created = data
+		return err == nil
+	})
+	if created != nil {
+		return created, nil // created by another process while we waited
+	}
+	if errors.Is(err, errLocked) {
+		return nil, newErr(KindStoreLocked,
+			"%s has no %s file but is locked by another process; refusing to create a store in it",
+			dir, markerFile)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("lock %s: %w", dir, err)
+	}
+	defer func() { _ = unlockFile(lock) }()
+	if data, err := os.ReadFile(marker); err == nil {
+		return data, nil // another process finished creating it before we got the lock
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	tmp := marker + ".tmp"
+	for _, e := range entries {
+		if !creationFile(e.Name()) {
+			return nil, newErr(KindNotAStore,
+				"%s is not empty and is not a Batchloom store (no %s file); refusing to use it", dir, markerFile)
+		}
+	}
+	// Create meta.db (WAL mode, schema) before the marker, while no other process can
+	// open it: switching a new database to WAL while another process creates its schema
+	// fails with SQLITE_BUSY. Once in WAL mode, the setting is kept in the file.
+	db, err := openMetaDB(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := db.Close(); err != nil {
+		return nil, err
+	}
+	content := fmt.Sprintf("%s\nformat=%d\ncreated_at=%s\n", markerHead, FormatVersion,
+		time.Now().UTC().Format(time.RFC3339))
+	if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
+		return nil, err
+	}
+	if f, err := os.Open(tmp); err == nil {
+		_ = syncFile(f)
+		f.Close()
+	}
+	if err := os.Rename(tmp, marker); err != nil {
+		return nil, err
+	}
+	return []byte(content), syncDir(dir)
+}
+
+// creationFile reports whether name may be in a directory that has no marker yet: the
+// LOCK file, hidden files, and what a creator that crashed may have left behind (nobody
+// else is creating while we hold LOCK exclusively).
+func creationFile(name string) bool {
+	switch name {
+	case lockName, markerFile + ".tmp", metaName, metaName + "-wal", metaName + "-shm", metaName + "-journal":
+		return true
+	}
+	return strings.HasPrefix(name, ".")
+}
+
+// createLockWait bounds how long opening a store waits for another process to finish
+// creating it.
+var createLockWait = 30 * time.Second
+
+// lockWithin takes the lock, retrying for up to d while another process holds it in a
+// conflicting mode; it returns errLocked if that lasts longer. If stop reports true
+// while waiting, it gives up without the lock and returns nil.
+func lockWithin(f *os.File, exclusive bool, d time.Duration, stop func() bool) error {
+	deadline := time.Now().Add(d)
+	for {
+		err := lockFile(f, exclusive, false)
+		if err == nil || !errors.Is(err, errLocked) {
+			return err
+		}
+		if stop != nil && stop() {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return errLocked
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func checkMarker(dir, marker string, data []byte) error {
 	version, err := parseMarker(data)
 	if err != nil {
 		return newErr(KindNotAStore, "%s: %v", marker, err)
@@ -244,17 +334,35 @@ var metaMigrations = []string{
 }
 
 func (s *Store) openMeta() error {
-	dsn := "file:" + filepath.ToSlash(filepath.Join(s.dir, metaName)) +
-		"?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=busy_timeout(30000)" +
-		"&_pragma=foreign_keys(1)&_pragma=fullfsync(1)&_txlock=immediate"
-	db, err := sql.Open("sqlite", dsn)
+	db, err := openMetaDB(s.dir)
 	if err != nil {
 		return err
 	}
-	db.SetMaxOpenConns(1)
 	s.meta = db
-	// Migrate in one immediate transaction, so concurrent openers queue up and the
-	// second one sees the finished schema.
+	return nil
+}
+
+// openMetaDB opens meta.db in dir, creating or migrating its schema.
+func openMetaDB(dir string) (*sql.DB, error) {
+	// busy_timeout comes first: pragmas run in order.
+	dsn := "file:" + filepath.ToSlash(filepath.Join(dir, metaName)) +
+		"?_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)" +
+		"&_pragma=foreign_keys(1)&_pragma=fullfsync(1)&_txlock=immediate"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if err := migrateMeta(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+// migrateMeta brings the schema up to date in one immediate transaction, so concurrent
+// openers of an older store queue up and the second one sees the finished schema.
+func migrateMeta(db *sql.DB) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return fmt.Errorf("open %s: %w", metaName, err)

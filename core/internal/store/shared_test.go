@@ -8,6 +8,7 @@ import (
 	"sort"
 	"sync"
 	"testing"
+	"time"
 )
 
 // Two Stores on one directory behave like two processes: separate file handles,
@@ -163,5 +164,87 @@ func TestSharedTornTailIgnoredByReadersAndRepairedByNextWriter(t *testing.T) {
 	c := openT(t, dir)
 	if res, err := c.Poll("t", 0, 0, 100, 1<<20); err != nil || len(res.Records) != 15 {
 		t.Fatalf("after reopen: %d records, %v", len(res.Records), err)
+	}
+}
+
+// Several processes (here: goroutines with their own file handles) creating the same new
+// store at once must all succeed: none may see the other's half-written marker or new
+// metadata file and refuse the directory as "not a Batchloom store".
+func TestConcurrentCreateOfNewStore(t *testing.T) {
+	for round := 0; round < 30; round++ {
+		dir := filepath.Join(t.TempDir(), "store")
+		const n = 8
+		errs := make(chan error, n)
+		stores := make(chan *Store, n)
+		var start sync.WaitGroup
+		start.Add(1)
+		for i := 0; i < n; i++ {
+			go func() {
+				start.Wait()
+				s, err := Open(dir, Options{})
+				errs <- err
+				stores <- s
+			}()
+		}
+		start.Done()
+		for i := 0; i < n; i++ {
+			if err := <-errs; err != nil {
+				t.Fatalf("round %d: %v", round, err)
+			}
+		}
+		for i := 0; i < n; i++ {
+			if s := <-stores; s != nil {
+				s.Close()
+			}
+		}
+	}
+}
+
+// A creator that crashed after creating meta.db but before writing the marker leaves a
+// directory the next open must still be able to create a store in.
+func TestCreateAfterCrashedCreator(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "store")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db, err := openMetaDB(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if err := os.WriteFile(filepath.Join(dir, markerFile+".tmp"), []byte("partial"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir, Options{})
+	if err != nil {
+		t.Fatalf("open after crashed creator: %v", err)
+	}
+	s.Close()
+	// Anything else still makes the directory "not a store".
+	other := t.TempDir()
+	if err := os.WriteFile(filepath.Join(other, "notes.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(other, Options{}); KindOf(err) != KindNotAStore {
+		t.Fatalf("got %v, want NotAStore", err)
+	}
+}
+
+// If the marker of a store in use is deleted, a new open gives up after the bounded wait
+// instead of waiting forever for the users' shared locks.
+func TestCreateWaitIsBounded(t *testing.T) {
+	defer func(d time.Duration) { createLockWait = d }(createLockWait)
+	createLockWait = 200 * time.Millisecond
+	dir := filepath.Join(t.TempDir(), "store")
+	s, err := Open(dir, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := os.Remove(filepath.Join(dir, markerFile)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir, Options{}); KindOf(err) != KindStoreLocked {
+		t.Fatalf("got %v, want StoreLocked", err)
 	}
 }
