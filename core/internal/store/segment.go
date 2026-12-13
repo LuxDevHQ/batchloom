@@ -50,10 +50,10 @@ func (s *segment) idxPath() string { return filepath.Join(s.dir, segmentName(s.b
 func createSegment(dir string, base, indexInterval int64) (*segment, error) {
 	s := &segment{dir: dir, base: base, next: base, indexInterval: indexInterval}
 	var err error
-	if s.log, err = os.OpenFile(s.logPath(), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o644); err != nil {
+	if s.log, err = openDataFile(s.logPath(), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o644); err != nil {
 		return nil, err
 	}
-	if s.idx, err = os.OpenFile(s.idxPath(), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644); err != nil {
+	if s.idx, err = openDataFile(s.idxPath(), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644); err != nil {
 		s.log.Close()
 		return nil, err
 	}
@@ -72,10 +72,10 @@ func createSegment(dir string, base, indexInterval int64) (*segment, error) {
 func openSegment(dir string, base, indexInterval int64, fullScan, mutate bool) (*segment, error) {
 	s := &segment{dir: dir, base: base, next: base, indexInterval: indexInterval}
 	var err error
-	if s.log, err = os.OpenFile(s.logPath(), os.O_RDWR, 0o644); err != nil {
+	if s.log, err = openDataFile(s.logPath(), os.O_RDWR, 0o644); err != nil {
 		return nil, err
 	}
-	if s.idx, err = os.OpenFile(s.idxPath(), os.O_RDWR|os.O_CREATE, 0o644); err != nil {
+	if s.idx, err = openDataFile(s.idxPath(), os.O_RDWR|os.O_CREATE, 0o644); err != nil {
 		s.log.Close()
 		return nil, err
 	}

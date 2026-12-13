@@ -146,7 +146,9 @@ func (p *partition) refreshLocked(writer bool) error {
 		p.lastVanishCheck = time.Now()
 		// Another process deleted old segments by retention.
 		for len(p.segs) > 1 {
-			if _, err := os.Stat(p.segs[0].logPath()); !errors.Is(err, os.ErrNotExist) {
+			// Any error counts as gone: on Windows a file that is deleted while
+			// others still have it open can refuse access instead of not existing.
+			if _, err := os.Stat(p.segs[0].logPath()); err == nil {
 				break
 			}
 			_ = p.segs[0].close()
