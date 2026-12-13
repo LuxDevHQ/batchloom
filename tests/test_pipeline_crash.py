@@ -12,14 +12,17 @@ from pathlib import Path
 import batchloom
 
 WORKER = r"""
-import os, sys, time, batchloom
+import os, sys, threading, time, batchloom
 
 store, log = sys.argv[1], sys.argv[2]
 app = batchloom.open(store)
 
+note_lock = threading.Lock()
+
 def note(what):
-    # One file per process: appends from two processes to one file are not atomic on Windows.
-    with open(f"{log}.{os.getpid()}", "a") as f:
+    # One file per process, written under a lock: on Windows, appends through two
+    # handles (two processes, or two task threads) are not atomic and lose lines.
+    with note_lock, open(f"{log}.{os.getpid()}", "a") as f:
         f.write(f"{what} {os.getpid()} {time.time_ns()}\n")
 
 @app.task
