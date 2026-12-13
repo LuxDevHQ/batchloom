@@ -3,6 +3,8 @@ package store
 import (
 	"bytes"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"sync"
 	"testing"
@@ -111,5 +113,55 @@ func TestSharedRetentionSeenByOtherStore(t *testing.T) {
 	offB, _ := b.Offsets("t")
 	if offB[0].Start != offA[0].Start || offB[0].End != 101 {
 		t.Fatalf("b sees %+v, a saw %+v", offB[0], offA[0])
+	}
+}
+
+// A writer that dies mid-append leaves a torn record at the end of the active
+// segment. Readers in other processes must ignore it, and the next writer (which
+// holds the partition lock, so knows nothing is in flight) must cut it off before
+// appending, so no garbage ever sits between valid records.
+func TestSharedTornTailIgnoredByReadersAndRepairedByNextWriter(t *testing.T) {
+	dir := t.TempDir()
+	a, b := openT(t, dir), openT(t, dir)
+	mustTopic(t, a, TopicConfig{Name: "t", Partitions: 1})
+	appendN(t, a, "t", 0, 10, 0)
+
+	// Simulate the dead writer: half of an encoded record after the valid ones.
+	rec := Record{Offset: 10, Timestamp: 1, Value: val(999)}
+	enc := appendEncoded(nil, &rec)
+	logPath := filepath.Join(dir, "topics", "t", "0", segmentName(0, ".log"))
+	f, err := os.OpenFile(logPath, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(enc[:len(enc)/2]); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	// A reader in another process sees only the complete records.
+	res, err := b.Poll("t", 0, 0, 100, 1<<20)
+	if err != nil || len(res.Records) != 10 || res.End != 10 {
+		t.Fatalf("reader saw %d records, end %d, err %v", len(res.Records), res.End, err)
+	}
+	// The next writer repairs the tail and continues at offset 10.
+	appendN(t, b, "t", 0, 5, 10)
+	for _, s := range []*Store{a, b} {
+		res, err := s.Poll("t", 0, 0, 100, 1<<20)
+		if err != nil || len(res.Records) != 15 {
+			t.Fatalf("after repair: %d records, %v", len(res.Records), err)
+		}
+		for i, r := range res.Records {
+			if r.Offset != int64(i) || !bytes.Equal(r.Value, val(i)) {
+				t.Fatalf("record %d: offset %d value %q", i, r.Offset, r.Value)
+			}
+		}
+	}
+	// And a fresh open (full recovery scan) agrees.
+	a.Close()
+	b.Close()
+	c := openT(t, dir)
+	if res, err := c.Poll("t", 0, 0, 100, 1<<20); err != nil || len(res.Records) != 15 {
+		t.Fatalf("after reopen: %d records, %v", len(res.Records), err)
 	}
 }

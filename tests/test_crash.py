@@ -123,3 +123,64 @@ def test_torn_tail_after_kill_is_truncated(tmp_path: Path, damage: str) -> None:
         assert _active_log(store, 0).stat().st_size < size + (0 if damage == "cut" else 1)
         meta = app.topic("t").publish({"i": -1}, partition=0)
         assert meta.offset == len(msgs)
+
+
+SHARED_PUBLISHER = r"""
+import sys, batchloom
+app = batchloom.open(sys.argv[1])
+t = app.topic("t", partitions=1, segment_bytes=16384)
+name = sys.argv[2]
+i = 0
+while True:
+    t.publish_many([{"w": name, "i": i + j, "pad": "x" * 100} for j in range(10)])
+    i += 10
+    sys.stdout.write(f"{i}\n")  # acknowledged
+    sys.stdout.flush()
+"""
+
+
+def test_kill9_one_of_two_writers_on_one_partition(tmp_path: Path) -> None:
+    """Two processes append to the same partition; one is killed mid-append (D7, D9)."""
+    store = tmp_path / "store"
+    with batchloom.open(store) as app:
+        app.topic("t", partitions=1, segment_bytes=16384)
+    procs = {
+        name: subprocess.Popen(
+            [sys.executable, "-c", SHARED_PUBLISHER, str(store), name],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        for name in ("victim", "survivor")
+    }
+    acked: dict[str, int] = {}
+    try:
+        time.sleep(1.0)
+        os.kill(procs["victim"].pid, signal.SIGKILL)
+        procs["victim"].wait()
+        time.sleep(0.5)  # the survivor keeps writing after the crash
+        procs["survivor"].terminate()
+        procs["survivor"].wait()
+    finally:
+        for p in procs.values():
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+    for name, p in procs.items():
+        assert p.stdout is not None
+        lines = p.stdout.read().split()
+        acked[name] = int(lines[-1]) if lines else 0
+    assert acked["victim"] > 0 and acked["survivor"] > 0
+
+    with batchloom.open(store) as app:
+        t = app.topic("t")
+        msgs = []
+        offset = 0
+        while batch := t.poll(0, offset, max_records=5000):
+            msgs += batch
+            offset = batch[-1].offset + 1
+    assert [m.offset for m in msgs] == list(range(len(msgs)))  # contiguous, no gaps
+    for name, n in acked.items():
+        got = sorted(m.value["i"] for m in msgs if m.value["w"] == name)
+        # Every acknowledged record is there; at most one unacknowledged batch beyond.
+        assert got[:n] == list(range(n)), name
+        assert len(got) - n <= 10, name
