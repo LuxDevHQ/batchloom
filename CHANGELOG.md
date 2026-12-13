@@ -10,6 +10,11 @@ All notable changes to this project are documented here. The format follows
 
 Consumer groups across processes (M3) and the pipeline scheduler (M4).
 
+### Fixed
+- Windows: a process task whose child process died while importing the main module (for
+  example, a script without an `if __name__ == "__main__":` guard) waited forever instead
+  of failing with an explanation.
+
 ### Breaking
 - **A store can be opened more than once.** Opening a store that is already open, by
   another `App` or another process, no longer raises `StoreLockedError`. Stores now open in

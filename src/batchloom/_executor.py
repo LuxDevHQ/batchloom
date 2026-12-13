@@ -108,10 +108,19 @@ class ProcessAttempt(Attempt):
         def watch() -> None:
             out: Optional[Outcome] = None
             try:
+                # Don't block in recv(): on Windows the child's end of the pipe is a
+                # handle duplicated in *this* process until the child unpickles it, so
+                # a child that dies while importing the main module never closes it and
+                # recv() would wait forever. Watch the process instead.
+                while not parent.poll(0.1):
+                    if not proc.is_alive() and not parent.poll(0):
+                        raise EOFError
                 ok, result, serializer, error = parent.recv()
                 out = Outcome(ok, result, serializer, error)
             except (EOFError, OSError):
                 pass
+            finally:
+                parent.close()
             proc.join()
             if out is None:
                 out = Outcome(

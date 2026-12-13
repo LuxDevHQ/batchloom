@@ -103,8 +103,12 @@ def test_kill9_mid_pipeline_does_not_rerun_finished_tasks(tmp_path: Path) -> Non
         assert app.result(rid, "load") == 90
         log = events(tmp_path)
         assert [w for w, _ in log].count("extract") == 1  # finished before the crash: not re-run
+        # PIDs as the workers logged them (on Windows Popen.pid can be a launcher's).
+        extract_pid = next(pid for w, pid in log if w == "extract")
         restarted = [pid for w, pid in log if w == "slow-start"]
-        assert restarted == [first.pid, second.pid]
+        assert len(restarted) == 2
+        assert restarted[0] == extract_pid  # the first worker, which was killed
+        assert restarted[1] != extract_pid  # retried by the second worker
     finally:
         for p in (first, second):
             if p is not None and p.poll() is None:
