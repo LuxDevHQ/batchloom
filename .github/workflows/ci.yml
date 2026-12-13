@@ -63,6 +63,13 @@ jobs:
         run: CGO_ENABLED=1 go test -race -count=1 ./...
       - run: uv sync --python ${{ matrix.python }}
       - run: uv run pytest --cov --cov-report=term --cov-report=xml
+      - name: Run examples
+        shell: bash
+        run: |
+          for f in examples/*.py; do
+            echo "== $f"
+            uv run python "$f" "$RUNNER_TEMP/example-store-$(basename "$f" .py)" --once
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: coverage-${{ matrix.os }}-py${{ matrix.python }}

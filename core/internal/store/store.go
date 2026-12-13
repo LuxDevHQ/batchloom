@@ -158,7 +158,7 @@ func parseMarker(data []byte) (int, error) {
 	return 0, errors.New("marker file has no format line")
 }
 
-const metaSchemaVersion = 2
+const metaSchemaVersion = 3
 
 // metaMigrations[v] upgrades the schema from version v to v+1.
 var metaMigrations = []string{
@@ -202,6 +202,45 @@ var metaMigrations = []string{
 			committed_ms INTEGER NOT NULL,
 			PRIMARY KEY (grp, topic, partition)
 		);`,
+	2: `
+		CREATE TABLE pipelines (
+			name        TEXT PRIMARY KEY,
+			def         TEXT NOT NULL,
+			next_due_ms INTEGER NOT NULL,
+			updated_ms  INTEGER NOT NULL
+		);
+		CREATE TABLE runs (
+			id          INTEGER PRIMARY KEY AUTOINCREMENT,
+			pipeline    TEXT NOT NULL,
+			kind        TEXT NOT NULL,
+			logical_ms  INTEGER NOT NULL,
+			dedupe      TEXT UNIQUE,
+			status      TEXT NOT NULL,
+			def         TEXT NOT NULL,
+			params      BLOB,
+			created_ms  INTEGER NOT NULL,
+			finished_ms INTEGER
+		);
+		CREATE INDEX runs_by_status ON runs(status, pipeline);
+		CREATE INDEX runs_by_pipeline ON runs(pipeline, id);
+		CREATE TABLE task_runs (
+			run_id        INTEGER NOT NULL,
+			node          TEXT NOT NULL,
+			task          TEXT NOT NULL,
+			status        TEXT NOT NULL,
+			attempt       INTEGER NOT NULL DEFAULT 0,
+			not_before_ms INTEGER NOT NULL DEFAULT 0,
+			worker        TEXT NOT NULL DEFAULT '',
+			lease_ms      INTEGER NOT NULL DEFAULT 0,
+			started_ms    INTEGER,
+			finished_ms   INTEGER,
+			error         TEXT NOT NULL DEFAULT '',
+			result        BLOB,
+			result_file   TEXT NOT NULL DEFAULT '',
+			serializer    TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (run_id, node)
+		);
+		CREATE INDEX task_runs_by_status ON task_runs(status);`,
 }
 
 func (s *Store) openMeta() error {

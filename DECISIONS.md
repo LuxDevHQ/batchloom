@@ -93,14 +93,14 @@ At-least-once. Offsets are committed after the handler returns successfully, so 
 - Local filesystems only. NFS and SMB are documented as unsupported.
 
 ## D10 — Pipelines are traced into a task graph
-**Status:** Proposed
+**Status:** Accepted (13 Dec 2026, built in M4; see docs/design/scheduler.md)
 - Inside a `@app.pipeline` body, calling a `@app.task` function **does not run it**. It returns a lightweight placeholder that records the call and its dependencies. `load(transform(extract()))` therefore builds `extract → transform → load` when the pipeline is registered.
 - Outside a pipeline, calling a task runs it directly, which makes tasks easy to unit-test.
 - Task results are passed downstream through the result store: msgpack by default, with **opt-in** `serializer="pickle"` per task. The opt-in exists because pickle executes code on load. Small results are kept in `meta.db` and large ones under `results/`.
 - Naming stays generic: `task`, `pipeline`, `run`, `task run`, `result`. None of the names in the brief's "do not mirror" list are used.
 
 ## D11 — Execution
-**Status:** Proposed
+**Status:** Accepted (13 Dec 2026, built in M4). A worker killed mid-task costs that task one attempt; tasks with `retries=0` then fail rather than being re-run silently.
 - `batchloom.open(dir, executor="thread" | "process", max_workers=N)`, overridable per task (`@app.task(executor="process")`).
 - **Timeouts:** process tasks are terminated when they time out. Thread tasks are marked `timed_out` and their eventual result is ignored, because Python cannot safely kill a thread. This is documented in the API reference and the FAQ.
 

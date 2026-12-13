@@ -26,10 +26,10 @@ with batchloom.open("./data") as app:
         print(msg.offset, msg.value)   # 0 {'hello': 'world'}
 ```
 
-> **Status: alpha (0.1.0a2).** The event log described here works and is tested on Linux,
-> macOS and Windows. Consumer groups and the pipeline scheduler are next
-> (see [Roadmap](#roadmap)). The on-disk format is versioned, but the Python API can
-> still change before 0.1.0.
+> **Status: alpha (0.1.0a2 on PyPI).** The event log works and is tested on Linux, macOS
+> and Windows. This branch adds the pipeline scheduler, which is **not released yet**;
+> consumer groups are built but still being hardened (see [Roadmap](#roadmap)). The
+> on-disk format is versioned, but the Python API can still change before 0.1.0.
 
 ## Contents
 
@@ -45,6 +45,7 @@ with batchloom.open("./data") as app:
   - [Durability](#durability)
   - [Inspecting a store](#inspecting-a-store)
   - [Handling errors](#handling-errors)
+- [Pipelines and scheduled tasks](#pipelines-and-scheduled-tasks)
 - [API reference](#api-reference)
 - [How it stores data](#how-it-stores-data)
 - [Platform support](#platform-support)
@@ -287,10 +288,129 @@ except StoreLockedError as exc:
 | `CorruptStoreError` | Damaged data that recovery cannot repair |
 | `CoreLibraryError` (also an `ImportError`) | The compiled core can't load, for example on Alpine/musl |
 
+## Pipelines and scheduled tasks
+
+> Not released yet: this section describes the scheduler on the `phase-4-scheduler` branch.
+
+A **task** is a Python function with retry and timeout rules. A **pipeline** strings
+tasks together; Batchloom runs it on a cron schedule or when you trigger it, passes
+results between the tasks through the store, and remembers which tasks finished, so a
+crash never repeats completed work.
+
+```python
+import batchloom
+
+app = batchloom.open("./data")
+
+
+@app.task(retries=3, retry_delay=10, timeout=300)
+def extract():
+    return [{"amount": 120.0}, {"amount": 80.5}]
+
+
+@app.task
+def transform(rows, min_amount):
+    return [r["amount"] for r in rows if r["amount"] >= min_amount]
+
+
+@app.task
+def load(amounts):
+    return {"count": len(amounts), "total": sum(amounts)}
+
+
+@app.pipeline(schedule="0 * * * *", timezone="Africa/Nairobi")
+def hourly_sales():
+    load(transform(extract(), min_amount=0))
+
+
+if __name__ == "__main__":
+    app.run()          # runs hourly_sales at the top of every hour until Ctrl-C
+```
+
+How it works:
+
+- **The pipeline body is traced, not run.** When `@app.pipeline` is applied, Batchloom
+  calls the body once with placeholders, which records the graph
+  `extract → transform → load`. The body may only call tasks and pass their results
+  (and constants such as `min_amount=0`) to other tasks. Indexing a result or branching
+  on it raises an error at that point, because the value does not exist yet.
+- **Outside a pipeline, a task is a plain function.** `transform([...], min_amount=1)` just
+  runs, which keeps tasks easy to unit-test.
+- **Results pass through the store.** They are stored with msgpack: dicts, lists, strings,
+  numbers, bytes and timezone-aware datetimes. For other objects, declare
+  `@app.task(serializer="pickle")`. Unpickling can run code, so use pickle only for data
+  your own tasks produce.
+- **Each task gets a run context.** `batchloom.current_run()` inside a task gives the
+  pipeline name, run id, attempt number, `logical_time` (the schedule slot being run)
+  and any `params`.
+
+Running pipelines:
+
+| Call | What it does |
+|---|---|
+| `app.run()` | Runs schedules, triggered runs and consumer handlers until `app.stop()`, Ctrl-C or SIGTERM. |
+| `app.run_once()` | Starts runs for slots that came due, finishes every unfinished run, then returns. Good for cron jobs and tests. |
+| `app.trigger("hourly_sales", params={...}, key=None)` | Starts a run now and returns its id. With `key`, repeating the call returns the same run. |
+| `hourly_sales()` | Runs the body directly in this thread, with every task inline. For tests. |
+
+Inspecting runs:
+
+```python
+run_id = app.trigger("hourly_sales")
+app.run_once()
+
+info = app.run_info(run_id)
+print(info.status)                               # success
+print([(t.task, t.status, t.attempt) for t in info.tasks])
+# [('extract', 'success', 1), ('transform', 'success', 1), ('load', 'success', 1)]
+print(app.result(run_id, "load"))                # {'count': 2, 'total': 200.5}
+print(app.runs("hourly_sales", status="failed")) # []
+```
+
+**Schedules** are 5-field cron strings (`"*/15 * * * *"`, `"0 9 * * mon-fri"`), the
+aliases `@hourly`, `@daily`, `@weekly`, `@monthly` and `@yearly`, `"@every 30s"`, or a
+`timedelta`.
+
+- **Timezones.** Times are wall-clock times in `timezone`. A time skipped by a daylight-saving
+  change does not run that day, and a repeated hour runs once.
+- **Missed slots.** If nothing was running when slots came due, only the latest missed slot
+  runs. Pass `catchup=True` to run every missed slot.
+
+**Retries and timeouts.**
+
+- A failed attempt is retried `retries` times, waiting `retry_delay` seconds between
+  attempts. When the last attempt fails, the task is `failed` and the tasks after it are
+  `skipped`.
+- With `executor="thread"` (the default), a timed-out attempt cannot be stopped, because
+  Python cannot kill a thread. It is marked failed, and whatever it returns later is
+  discarded.
+- With `executor="process"` (per task, or `batchloom.open(..., executor="process")`), every
+  attempt runs in a fresh process that is terminated on timeout. Programs using process
+  tasks must start the app under `if __name__ == "__main__":`.
+
+**Crashes and several processes.**
+
+- **Each task is claimed by one process.** It holds the task under a lease that it renews
+  every second.
+- **A killed process loses its unfinished tasks.** If the process dies (even with
+  `kill -9`), its lease expires after `task_lease` seconds (default 30). The attempt
+  counts as failed and is retried by any process that has the pipeline, if it has
+  retries left. Tasks that already finished are not run again.
+- **Each scheduled slot runs once.** Every slot gets exactly one run, however many
+  processes are running the scheduler.
+- **The same code everywhere.** Every process that runs the scheduler should run the same
+  pipeline code: the last process to start up registers its definitions, and new runs
+  use those.
+- **At-least-once.** A task that finished but whose process died before recording the
+  result runs again, so make tasks with side effects idempotent.
+
+Finished runs and their results are kept for 30 days.
+
 ## API reference
 
-**`batchloom.open(path, *, durability="batch") -> App`**
-Opens or creates a store. Use it as a context manager, or call `close()`.
+**`batchloom.open(path, *, durability="batch", executor="thread", max_workers=4) -> App`**
+Opens or creates a store. Use it as a context manager, or call `close()`. `executor` and
+`max_workers` set how and how many tasks this process runs at once.
 
 **`App`**
 
@@ -299,6 +419,18 @@ Opens or creates a store. Use it as a context manager, or call `close()`.
 - `topics() -> list[str]` returns topic names, sorted.
 - `enforce_retention() -> int` deletes expired segments now and returns how many were deleted.
 - `close()`, plus the read-only properties `path` and `closed`.
+- `task(fn=None, *, name=None, retries=0, retry_delay=1.0, timeout=None, executor=None, serializer="msgpack")`
+  is a decorator that returns a `Task`.
+- `pipeline(fn=None, *, name=None, schedule=None, timezone="UTC", catchup=False)` is a decorator
+  that returns a `Pipeline`, with `.tasks`, `.trigger(params=, key=)` and direct calls.
+- `trigger(pipeline, *, params=None, key=None) -> int`
+- `run_info(run_id) -> RunInfo`, `runs(pipeline=None, *, status=None, limit=20) -> list[RunInfo]`
+- `result(run_id, task) -> Any`, which raises `TaskFailedError` for failed or skipped tasks.
+- `pipelines() -> list[PipelineInfo]`
+- `run(*, timeout=None, task_lease=30.0, tick_interval=1.0)`, `run_once(...)`, `stop()`
+
+**`batchloom.current_run() -> RunContext`** inside a task gives `pipeline`, `run_id`, `task`,
+`attempt`, `kind`, `logical_time` and `params`.
 
 **`Topic`**
 
@@ -315,6 +447,13 @@ Opens or creates a store. Use it as a context manager, or call `close()`.
 - `RecordMetadata`: `topic`, `partition`, `offset`, `timestamp_ms`, `timestamp`
 - `Record`: `value`, `key`, `headers`, `partition`, `timestamp`
 - `TopicInfo`: `name`, `partitions`, `created_at`, `config`, `offsets`
+- `RunInfo`: `id`, `pipeline`, `kind`, `status`, `logical_time`, `created_at`, `finished_at`,
+  `params`, `tasks` (a list of `TaskRunInfo`), `done`
+- `TaskRunInfo`: `task`, `function`, `status`, `attempt`, `started_at`, `finished_at`, `error`
+- `PipelineInfo`: `name`, `schedule`, `timezone`, `catchup`, `tasks`, `next_run`, `updated_at`
+
+Scheduler errors: `PipelineNotFoundError`, `RunNotFoundError`, `TaskNotFoundError`, and
+`TaskFailedError` (its `.error` holds the last attempt's traceback).
 
 The package is fully typed (`py.typed`), and the Go core releases the GIL while it works.
 
@@ -324,7 +463,8 @@ The package is fully typed (`py.typed`), and the Go core releases the GIL while 
 data/
 ├── BATCHLOOM          # format marker and version
 ├── LOCK               # held while the store is open
-├── meta.db            # topic catalog (SQLite, WAL)
+├── meta.db            # topics, groups, pipelines and runs (SQLite, WAL)
+├── results/           # task results larger than 256 KiB
 └── topics/
     └── orders/
         ├── 0/
@@ -353,9 +493,10 @@ loaded as a shared library on musl. In Docker, use a glibc image such as `python
 | Version | Feature |
 |---|---|
 | 0.1.0a2 | Durable partitioned log, retention, crash recovery, wheels for 5 platforms (**this release**) |
-| next | **Consumer groups**: committed offsets kept in the store, partition sharing across processes, `@topic.consume(group=...)` |
-| next | **Pipelines**: `@app.pipeline(schedule="0 * * * *")` cron jobs and event-triggered pipelines, run with `app.run()` |
-| later | CLI tools for inspecting topics and groups |
+| next | **Consumer groups**: committed offsets kept in the store, partition sharing across processes, `@topic.consume(group=...)` (built; hardening and docs in progress) |
+| next | **Pipelines**: cron-scheduled and triggered pipelines with retries, timeouts and crash recovery (built on `phase-4-scheduler`, awaiting review) |
+| next | Event-triggered pipelines (`@app.pipeline(trigger=topic)`) and backfills |
+| later | CLI tools for inspecting topics, groups and runs |
 
 See the [changelog](https://github.com/LuxDevHQ/batchloom/blob/main/CHANGELOG.md) for details.
 

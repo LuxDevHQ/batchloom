@@ -6,6 +6,30 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added — M4: scheduler, tasks and pipelines
+- `@app.task(retries=, retry_delay=, timeout=, executor="thread"|"process", serializer="msgpack"|"pickle")`
+  and `@app.pipeline(schedule=, timezone=, catchup=)`. The pipeline body is traced into a
+  task graph; results pass between tasks through the store (inline up to 256 KiB, then
+  as files under `results/`).
+- Cron schedules (5 fields, names, ranges, steps, `@hourly`-style aliases, `@every <duration>`
+  or a `timedelta`) in any IANA timezone, with defined daylight-saving behaviour.
+- `app.trigger(name, params=, key=)`, `app.runs()`, `app.run_info()`, `app.result()`,
+  `app.pipelines()`, `batchloom.current_run()`.
+- `app.run()` and `app.run_once()` now also run the scheduler; `app.run()` enforces
+  retention every 5 minutes. New `task_lease` and `tick_interval` arguments.
+- `batchloom.open(..., executor="thread", max_workers=4)`.
+- Crash safety: task attempts are leased. A killed worker's unfinished tasks are retried
+  (if they have retries left), finished ones are never re-run, and each schedule slot gets
+  one run even with several scheduler processes.
+- New errors: `PipelineNotFoundError`, `RunNotFoundError`, `TaskNotFoundError`, `TaskFailedError`.
+- Example `examples/hourly_pipeline.py`, run in CI.
+
+### Changed — storage
+- The metadata schema moves to version 3 (adds `pipelines`, `runs` and `task_runs`). Stores
+  from 0.1.0a1/a2 (schema 1) are upgraded in place on open; this is tested against a store
+  written by the 0.1.0a2 wheel. Batchloom 0.1.0a2 refuses an upgraded store with
+  `IncompatibleStoreError`. Log segments are unchanged.
+
 ### Added — M3: consumer groups and multi-process stores
 - Any number of processes can open the same store at once. Each partition serializes
   writers with its own file lock, and every process picks up appends, segment rolls and

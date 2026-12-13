@@ -9,6 +9,15 @@ from batchloom import errors
 from batchloom._bindings import core_version
 from batchloom.app import App, Message, Record, RecordMetadata, Topic, TopicInfo, open
 from batchloom.consumer import Consumer, GroupInfo, GroupMemberInfo
+from batchloom.pipeline import (
+    Pipeline,
+    PipelineInfo,
+    RunContext,
+    RunInfo,
+    Task,
+    TaskRunInfo,
+    current_run,
+)
 
 try:
     __version__: str = _dist_version("batchloom")
@@ -21,12 +30,19 @@ __all__ = [
     "GroupInfo",
     "GroupMemberInfo",
     "Message",
+    "Pipeline",
+    "PipelineInfo",
     "Record",
     "RecordMetadata",
+    "RunContext",
+    "RunInfo",
+    "Task",
+    "TaskRunInfo",
     "Topic",
     "TopicInfo",
     "__version__",
     "core_version",
+    "current_run",
     "errors",
     "open",
 ]

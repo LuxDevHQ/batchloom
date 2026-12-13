@@ -7,13 +7,41 @@ import os
 import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Optional, TypeVar, Union
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Iterable,
+    Mapping,
+    Optional,
+    TypeVar,
+    Union,
+    overload,
+)
 
 from batchloom import _serde
 from batchloom._backend import Backend, LocalBackend, WireRecord
-from batchloom._runtime import ConsumerService, Runtime
+from batchloom._runtime import ConsumerService, MaintenanceService, Runtime, SchedulerService
 from batchloom.consumer import Consumer, GroupInfo, group_info
-from batchloom.errors import InvalidArgumentError
+from batchloom.errors import (
+    InvalidArgumentError,
+    RunNotFoundError,
+    TaskFailedError,
+    TaskNotFoundError,
+)
+from batchloom.pipeline import (
+    EXECUTORS,
+    SERIALIZERS,
+    Pipeline,
+    PipelineInfo,
+    RunInfo,
+    Task,
+    deserialize_result,
+    pipeline_info_from_wire,
+    run_info_from_wire,
+    schedule_spec,
+    timezone_name,
+)
 
 if TYPE_CHECKING:
     from batchloom._runtime import Handler
@@ -26,6 +54,7 @@ Retention = Union[Duration, str, None]
 _FOREVER = "forever"
 
 F = TypeVar("F", bound=Callable[..., Any])
+R = TypeVar("R")
 
 
 @dataclass(frozen=True)
@@ -317,10 +346,15 @@ class App:
     Use it as a context manager, or call :meth:`close`, to release the store's lock.
     """
 
-    def __init__(self, backend: Backend) -> None:
+    def __init__(self, backend: Backend, executor: str = "thread", max_workers: int = 4) -> None:
         self._backend = backend
+        self._executor = executor
+        self._max_workers = max_workers
         self._consumers: weakref.WeakSet[Consumer] = weakref.WeakSet()
         self._runtime = Runtime()
+        self._tasks: dict[str, Task[Any]] = {}
+        self._pipelines: dict[str, Pipeline] = {}
+        self._scheduler = SchedulerService(self)
         self._finalizer = weakref.finalize(self, _close_app, self._consumers, backend)
 
     @property
@@ -411,25 +445,275 @@ class App:
         """``(group, topic)`` for every consumer group in the store."""
         return [(g, t) for g, t in self._backend.group("List", {})]
 
+    # -- tasks and pipelines --------------------------------------------------
+
+    @overload
+    def task(self, fn: Callable[..., R], /) -> Task[R]: ...
+
+    @overload
+    def task(
+        self,
+        fn: None = None,
+        /,
+        *,
+        name: Optional[str] = None,
+        retries: int = 0,
+        retry_delay: Duration = 1.0,
+        timeout: Optional[Duration] = None,
+        executor: Optional[str] = None,
+        serializer: str = "msgpack",
+    ) -> Callable[[Callable[..., R]], Task[R]]: ...
+
+    def task(
+        self,
+        fn: Optional[Callable[..., Any]] = None,
+        /,
+        *,
+        name: Optional[str] = None,
+        retries: int = 0,
+        retry_delay: Duration = 1.0,
+        timeout: Optional[Duration] = None,
+        executor: Optional[str] = None,
+        serializer: str = "msgpack",
+    ) -> Any:
+        """Register a task: use as ``@app.task`` or ``@app.task(...)``.
+
+        Called directly, a task just runs its function. Called inside a pipeline
+        body, it becomes a step of the pipeline (see :meth:`pipeline`).
+
+        Args:
+            name: defaults to the function's name; must be unique in the app.
+            retries: how many times a failed attempt is retried.
+            retry_delay: wait before each retry (seconds or ``timedelta``).
+            timeout: an attempt running longer than this fails. Process tasks are
+                terminated; thread tasks cannot be stopped, so they are abandoned and
+                whatever they return later is discarded.
+            executor: ``"thread"`` or ``"process"``; defaults to the app's executor.
+            serializer: how the result is stored and passed on: ``"msgpack"``
+                (default) or ``"pickle"`` for arbitrary Python objects. Unpickling can
+                run code, so use pickle only for data your own tasks produce.
+        """
+        if isinstance(retries, bool) or not isinstance(retries, int) or retries < 0:
+            raise InvalidArgumentError("retries must be a non-negative int")
+        delay = 0.0 if retry_delay in (0, 0.0) else _millis(retry_delay, "retry_delay") / 1000
+        limit = None if timeout is None else _millis(timeout, "timeout") / 1000
+        if executor is not None and executor not in EXECUTORS:
+            raise InvalidArgumentError(f'executor must be "thread" or "process", not {executor!r}')
+        if serializer not in SERIALIZERS:
+            raise InvalidArgumentError(
+                f'serializer must be "msgpack" or "pickle", not {serializer!r}'
+            )
+
+        def register(f: Callable[..., Any]) -> Task[Any]:
+            task_name = name or f.__name__
+            if task_name in self._tasks:
+                raise InvalidArgumentError(f"a task named {task_name!r} is already registered")
+            if self._runtime.running:
+                raise RuntimeError("cannot register tasks while the app is running")
+            t = Task(
+                self,
+                f,
+                name=task_name,
+                retries=retries,
+                retry_delay=delay,
+                timeout=limit,
+                executor=executor,
+                serializer=serializer,
+            )
+            self._tasks[task_name] = t
+            return t
+
+        return register(fn) if fn is not None else register
+
+    @overload
+    def pipeline(self, fn: Callable[[], Any], /) -> Pipeline: ...
+
+    @overload
+    def pipeline(
+        self,
+        fn: None = None,
+        /,
+        *,
+        name: Optional[str] = None,
+        schedule: Union[str, _dt.timedelta, None] = None,
+        timezone: Any = "UTC",
+        catchup: bool = False,
+    ) -> Callable[[Callable[[], Any]], Pipeline]: ...
+
+    def pipeline(
+        self,
+        fn: Optional[Callable[[], Any]] = None,
+        /,
+        *,
+        name: Optional[str] = None,
+        schedule: Union[str, _dt.timedelta, None] = None,
+        timezone: Any = "UTC",
+        catchup: bool = False,
+    ) -> Any:
+        """Register a pipeline: use as ``@app.pipeline`` or ``@app.pipeline(...)``.
+
+        The body is run once, right away, to record which tasks it calls and how
+        their results flow; it must only call tasks and pass their results on.
+
+        Args:
+            schedule: a 5-field cron string (``"0 * * * *"``), an alias such as
+                ``"@daily"``, ``"@every 15m"``, or a ``timedelta``. ``None`` means the
+                pipeline only runs when triggered.
+            timezone: the IANA timezone cron times are in (default UTC).
+            catchup: if the scheduler was not running when slots came due, run
+                every missed slot (``True``) or only the latest one (default).
+        """
+        spec = schedule_spec(schedule)
+        tz = timezone_name(timezone)
+
+        def register(f: Callable[[], Any]) -> Pipeline:
+            pname = name or f.__name__
+            if pname in self._pipelines:
+                raise InvalidArgumentError(f"a pipeline named {pname!r} is already registered")
+            if self._runtime.running:
+                raise RuntimeError("cannot register pipelines while the app is running")
+            p = Pipeline(self, f, name=pname, schedule=spec, timezone=tz, catchup=bool(catchup))
+            self._pipelines[pname] = p
+            return p
+
+        return register(fn) if fn is not None else register
+
+    def _register_pipelines(self) -> list[str]:
+        """Store this app's pipeline definitions; returns their names."""
+        defs = [p.definition() for p in self._pipelines.values()]
+        if defs:
+            self._backend.sched("SchedulerRegister", {"pipelines": defs})
+        return list(self._pipelines)
+
+    def trigger(self, pipeline: str, *, params: Any = None, key: Optional[str] = None) -> int:
+        """Start a run of ``pipeline`` now and return its id.
+
+        The run is executed by :meth:`run` or :meth:`run_once`, in this process or
+        any other one that has the pipeline registered. Tasks can read ``params``
+        with :func:`batchloom.current_run`. With ``key``, triggering again with the
+        same key returns the existing run instead of starting another.
+        """
+        _refuse_in_task_process("App.trigger()")
+        self._register_pipelines()
+        packed = b"" if params is None else _serde._pack(params)
+        resp = self._backend.sched(
+            "RunTrigger",
+            {
+                "pipeline": pipeline,
+                "kind": "manual",
+                "params": packed,
+                "dedupe": "" if key is None else f"manual:{pipeline}:{key}",
+            },
+        )
+        return int(resp["id"])
+
+    def runs(
+        self, pipeline: Optional[str] = None, *, status: Optional[str] = None, limit: int = 20
+    ) -> list[RunInfo]:
+        """Recent runs, newest first. Finished runs are kept for 30 days."""
+        if status not in (None, "running", "success", "failed"):
+            raise InvalidArgumentError('status must be "running", "success" or "failed"')
+        raw = self._backend.sched(
+            "RunsList", {"pipeline": pipeline or "", "status": status or "", "limit": limit}
+        )
+        return [run_info_from_wire(r) for r in raw or []]
+
+    def run_info(self, run_id: int) -> RunInfo:
+        """One run and the state of each of its tasks."""
+        raw = self._backend.sched("RunsList", {"id": run_id, "limit": 1})
+        if not raw:
+            raise RunNotFoundError(f"no run with id {run_id}")
+        return run_info_from_wire(raw[0])
+
+    def result(self, run_id: int, task: str) -> Any:
+        """The value a task returned in a run.
+
+        Raises :class:`~batchloom.errors.TaskFailedError` if the task failed or was
+        skipped, and :class:`~batchloom.errors.InvalidArgumentError` if it has not
+        finished yet.
+        """
+        info = self.run_info(run_id)
+        match = [t for t in info.tasks if t.task == task]
+        if not match:
+            raise TaskNotFoundError(f"run {run_id} has no task {task!r}")
+        t = match[0]
+        if t.status in ("failed", "skipped"):
+            raise TaskFailedError(f"task {task!r} of run {run_id} {t.status}", t.error)
+        if t.status != "success":
+            raise InvalidArgumentError(
+                f"task {task!r} of run {run_id} has not finished ({t.status})"
+            )
+        raw = self._backend.sched("RunResult", {"run_id": run_id, "node": task})
+        return deserialize_result(raw["data"], raw["serializer"])
+
+    def pipelines(self) -> list[PipelineInfo]:
+        """Pipelines registered in the store (by any process), by name."""
+        self._register_pipelines()
+        return [pipeline_info_from_wire(p) for p in self._backend.sched("PipelineList", {}) or []]
+
     # -- running handlers ----------------------------------------------------
 
-    def run(self, *, timeout: Optional[float] = None) -> None:
-        """Run every registered handler until :meth:`stop`, Ctrl-C or SIGTERM.
+    def _services(self, maintenance: bool) -> list[Any]:
+        services: list[Any] = []
+        if self._pipelines:
+            services.append(self._scheduler)
+        if maintenance:
+            services.append(MaintenanceService(self))
+        return services
+
+    def run(
+        self,
+        *,
+        timeout: Optional[float] = None,
+        task_lease: float = 30.0,
+        tick_interval: float = 1.0,
+    ) -> None:
+        """Run the scheduler and every consumer handler until :meth:`stop`, Ctrl-C
+        or SIGTERM.
 
         Each ``@topic.consume`` handler runs in its own thread as a member of its
-        group. If a handler raises, everything stops (uncommitted messages are
-        delivered again next time) and the exception is re-raised here.
-        ``timeout`` stops the app after that many seconds.
-        """
-        self._runtime.run(until_idle=False, timeout=timeout)
+        group, and scheduled pipelines start when they are due. If a consumer
+        handler raises, everything stops and the exception is re-raised here
+        (uncommitted messages are delivered again next time); a failing task only
+        fails its attempt. Retention is enforced every 5 minutes.
 
-    def run_once(self, *, timeout: Optional[float] = None) -> dict[str, int]:
+        Args:
+            timeout: stop after this many seconds.
+            task_lease: how long a task attempt stays claimed without a renewal. If
+                this process dies, its unfinished tasks are retried by another one
+                after at most this long.
+            tick_interval: how often the scheduler checks for due work.
+        """
+        _refuse_in_task_process()
+        self._configure_scheduler(task_lease, tick_interval)
+        self._runtime.run(until_idle=False, timeout=timeout, extra=self._services(True))
+
+    def run_once(
+        self,
+        *,
+        timeout: Optional[float] = None,
+        task_lease: float = 30.0,
+        tick_interval: float = 1.0,
+    ) -> dict[str, int]:
         """Process everything available now, then return.
 
-        Returns the number of messages each handler processed. Useful for batch
-        jobs started by cron or a CI pipeline, and in tests.
+        Consumers read until they are caught up. The scheduler starts runs for
+        schedule slots that came due since it last ran, and waits until every
+        unfinished run of this app's pipelines has finished. Returns how many
+        messages each handler processed (and, under ``"scheduler"``, how many task
+        attempts finished). Useful for batch jobs started by cron, and in tests.
         """
-        return self._runtime.run(until_idle=True, timeout=timeout)
+        _refuse_in_task_process("App.run_once()")
+        self._configure_scheduler(task_lease, tick_interval)
+        return self._runtime.run(until_idle=True, timeout=timeout, extra=self._services(False))
+
+    def _configure_scheduler(self, task_lease: float, tick_interval: float) -> None:
+        if task_lease < 1:
+            raise InvalidArgumentError("task_lease must be at least 1 second")
+        if tick_interval <= 0 or tick_interval > task_lease / 3:
+            raise InvalidArgumentError("tick_interval must be positive and at most task_lease / 3")
+        self._scheduler.task_lease = task_lease
+        self._scheduler.tick_interval = tick_interval
 
     def stop(self) -> None:
         """Ask :meth:`run` to stop after the batches in progress. Thread-safe."""
@@ -438,10 +722,21 @@ class App:
     def enforce_retention(self) -> int:
         """Delete segments past their topic's retention now; returns how many.
 
-        Retention also runs when the store is opened, and (from M4) periodically
-        inside :meth:`run`.
+        Retention also runs when the store is opened, and every 5 minutes inside
+        :meth:`run`.
         """
         return self._backend.maintain()
+
+
+def _refuse_in_task_process(what: str = "App.run()") -> None:
+    from batchloom._executor import CHILD_ENV
+
+    if os.environ.get(CHILD_ENV):
+        raise RuntimeError(
+            f"{what} was called inside a task worker process, which imports your program "
+            'to find the task. Programs that use executor="process" must start the app '
+            'and trigger runs under `if __name__ == "__main__":`.'
+        )
 
 
 def _close_app(consumers: weakref.WeakSet[Consumer], backend: Backend) -> None:
@@ -454,6 +749,8 @@ def open(
     path: Union[str, os.PathLike[str]],
     *,
     durability: str = "batch",
+    executor: str = "thread",
+    max_workers: int = 4,
 ) -> App:
     """Open the store at ``path``, creating it if needed.
 
@@ -464,6 +761,9 @@ def open(
             so published records survive power loss. ``"os"`` leaves flushing to the
             operating system: faster, and records still survive a process crash,
             but recent ones can be lost on power loss.
+        executor: where tasks run by default: ``"thread"`` or ``"process"``
+            (each attempt in a fresh process, which can be stopped on timeout).
+        max_workers: how many task attempts this process runs at once.
 
     Any number of processes can have the same store open at once: they share
     topics and consumer groups. Use local disks only; network filesystems such as
@@ -471,4 +771,8 @@ def open(
     """
     if durability not in ("batch", "os"):
         raise InvalidArgumentError(f'durability must be "batch" or "os", not {durability!r}')
-    return App(LocalBackend(os.fspath(path), durability))
+    if executor not in EXECUTORS:
+        raise InvalidArgumentError(f'executor must be "thread" or "process", not {executor!r}')
+    if isinstance(max_workers, bool) or not isinstance(max_workers, int) or max_workers < 1:
+        raise InvalidArgumentError("max_workers must be a positive int")
+    return App(LocalBackend(os.fspath(path), durability), executor, max_workers)

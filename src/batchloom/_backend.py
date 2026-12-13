@@ -42,6 +42,8 @@ class Backend(Protocol):
 
     def group(self, op: str, request: dict[str, Any]) -> Any: ...
 
+    def sched(self, export: str, request: dict[str, Any]) -> Any: ...
+
 
 class LocalBackend:
     """A store opened in this process through the Go core."""
@@ -113,4 +115,9 @@ class LocalBackend:
     def group(self, op: str, request: dict[str, Any]) -> Any:
         """Run a consumer-group operation: ``op`` is the export name without ``Group``."""
         _, resp = _bindings.call("Group" + op, self._h(), request)
+        return resp
+
+    def sched(self, export: str, request: dict[str, Any]) -> Any:
+        """Run a scheduler operation by its export name (``SchedulerTick``, ``TaskDone``...)."""
+        _, resp = _bindings.call(export, self._h(), request)
         return resp

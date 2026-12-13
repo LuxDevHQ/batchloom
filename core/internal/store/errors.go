@@ -18,6 +18,7 @@ const (
 	KindCorruptStore      = "CorruptStore"
 	KindStaleGeneration   = "StaleGeneration"
 	KindGroupNotFound     = "GroupNotFound"
+	KindPipelineNotFound  = "PipelineNotFound"
 )
 
 // Error is an error with a kind the Python side understands.

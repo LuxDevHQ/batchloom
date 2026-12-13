@@ -27,6 +27,7 @@ from batchloom.errors import (
     IncompatibleStoreError,
     InvalidArgumentError,
     NotAStoreError,
+    PipelineNotFoundError,
     StaleGenerationError,
     StoreClosedError,
     StoreLockedError,
@@ -63,6 +64,13 @@ CALL_EXPORTS = (
     "GroupSetOffsets",
     "GroupDescribe",
     "GroupList",
+    "SchedulerRegister",
+    "SchedulerTick",
+    "TaskDone",
+    "RunTrigger",
+    "RunsList",
+    "RunResult",
+    "PipelineList",
 )
 
 #: Names exported by the core, with (argtypes, restype).
@@ -85,6 +93,7 @@ _ERROR_KINDS: dict[str, type[BatchloomError]] = {
     "CorruptStore": CorruptStoreError,
     "StaleGeneration": StaleGenerationError,
     "GroupNotFound": GroupNotFoundError,
+    "PipelineNotFound": PipelineNotFoundError,
 }
 
 _ENV_OVERRIDE = "BATCHLOOM_CORE_LIB"

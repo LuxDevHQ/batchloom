@@ -15,9 +15,13 @@ __all__ = [
     "IncompatibleStoreError",
     "InvalidArgumentError",
     "NotAStoreError",
+    "PipelineNotFoundError",
+    "RunNotFoundError",
     "StaleGenerationError",
     "StoreClosedError",
     "StoreLockedError",
+    "TaskFailedError",
+    "TaskNotFoundError",
     "TopicExistsError",
     "TopicNotFoundError",
 ]
@@ -82,3 +86,26 @@ class NotAStoreError(BatchloomError):
 
 class CorruptStoreError(BatchloomError):
     """Store metadata could not be read."""
+
+
+class PipelineNotFoundError(BatchloomError, LookupError):
+    """No pipeline with that name is registered."""
+
+
+class RunNotFoundError(BatchloomError, LookupError):
+    """No pipeline run with that id exists (it may have been removed after 30 days)."""
+
+
+class TaskNotFoundError(BatchloomError, LookupError):
+    """The run has no task with that name."""
+
+
+class TaskFailedError(BatchloomError):
+    """The task failed (or was skipped because a task it depends on failed).
+
+    ``error`` holds the last attempt's error text, including its traceback.
+    """
+
+    def __init__(self, message: str, error: str = "") -> None:
+        super().__init__(message)
+        self.error = error
