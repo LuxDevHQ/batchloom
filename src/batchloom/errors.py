@@ -11,6 +11,7 @@ __all__ = [
     "CoreError",
     "CoreLibraryError",
     "CorruptStoreError",
+    "GroupNotFoundError",
     "IncompatibleStoreError",
     "InvalidArgumentError",
     "NotAStoreError",
@@ -43,7 +44,16 @@ class IncompatibleStoreError(BatchloomError):
 
 
 class StaleGenerationError(BatchloomError):
-    """A consumer-group member acted on an assignment that a rebalance has replaced."""
+    """A consumer-group member acted on partitions it no longer owns.
+
+    Raised by :meth:`Consumer.commit` after a rebalance moved a partition to another
+    member, or after the member was evicted for missing heartbeats. Nothing was
+    committed; the messages will be delivered again to the partition's new owner.
+    """
+
+
+class GroupNotFoundError(BatchloomError, LookupError):
+    """The consumer group does not exist."""
 
 
 class InvalidArgumentError(BatchloomError, ValueError):
@@ -59,7 +69,7 @@ class TopicExistsError(BatchloomError):
 
 
 class StoreLockedError(BatchloomError):
-    """Another process (or another open handle) already has the store open."""
+    """Another process holds the store's exclusive maintenance lock."""
 
 
 class StoreClosedError(BatchloomError):

@@ -40,6 +40,8 @@ class Backend(Protocol):
 
     def maintain(self) -> int: ...
 
+    def group(self, op: str, request: dict[str, Any]) -> Any: ...
+
 
 class LocalBackend:
     """A store opened in this process through the Go core."""
@@ -107,3 +109,8 @@ class LocalBackend:
     def maintain(self) -> int:
         n, _ = _bindings.call("StoreMaintain", self._h())
         return n
+
+    def group(self, op: str, request: dict[str, Any]) -> Any:
+        """Run a consumer-group operation: ``op`` is the export name without ``Group``."""
+        _, resp = _bindings.call("Group" + op, self._h(), request)
+        return resp

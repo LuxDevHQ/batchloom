@@ -16,6 +16,8 @@ const (
 	KindNotAStore         = "NotAStore"
 	KindStoreClosed       = "StoreClosed"
 	KindCorruptStore      = "CorruptStore"
+	KindStaleGeneration   = "StaleGeneration"
+	KindGroupNotFound     = "GroupNotFound"
 )
 
 // Error is an error with a kind the Python side understands.

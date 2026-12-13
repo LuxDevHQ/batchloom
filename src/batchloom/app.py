@@ -7,11 +7,16 @@ import os
 import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Optional, TypeVar, Union
 
 from batchloom import _serde
 from batchloom._backend import Backend, LocalBackend, WireRecord
+from batchloom._runtime import ConsumerService, Runtime
+from batchloom.consumer import Consumer, GroupInfo, group_info
 from batchloom.errors import InvalidArgumentError
+
+if TYPE_CHECKING:
+    from batchloom._runtime import Handler
 
 __all__ = ["App", "Message", "Record", "RecordMetadata", "Topic", "TopicInfo", "open"]
 
@@ -19,6 +24,8 @@ Duration = Union[_dt.timedelta, int, float]
 Retention = Union[Duration, str, None]
 
 _FOREVER = "forever"
+
+F = TypeVar("F", bound=Callable[..., Any])
 
 
 @dataclass(frozen=True)
@@ -209,6 +216,90 @@ class Topic:
         """``(start, end)`` for each partition; see :attr:`TopicInfo.offsets`."""
         return self.info().offsets
 
+    # -- consumer groups -----------------------------------------------------
+
+    def consumer(
+        self,
+        group: str,
+        *,
+        session_timeout: Duration = 10.0,
+        start: str = "earliest",
+        heartbeat_interval: Optional[Duration] = None,
+    ) -> Consumer:
+        """Join consumer group ``group`` and return the member.
+
+        Args:
+            group: the group's name. Members with the same group name share the
+                topic's partitions, in this process or others.
+            session_timeout: a member that sends no heartbeat for this long is
+                considered dead and its partitions move to other members.
+            start: where a group with no committed offset for a partition starts:
+                ``"earliest"`` (the oldest retained message) or ``"latest"``
+                (only messages published from now on).
+            heartbeat_interval: how often the background thread heartbeats
+                (default: a third of ``session_timeout``).
+        """
+        return Consumer(
+            self,
+            group,
+            session_timeout=session_timeout,
+            start=start,
+            heartbeat_interval=heartbeat_interval,
+        )
+
+    def consume(
+        self,
+        group: str,
+        *,
+        batch_size: int = 100,
+        session_timeout: Duration = 10.0,
+        start: str = "earliest",
+        max_wait: float = 1.0,
+    ) -> Callable[[F], F]:
+        """Register the decorated function as a consumer-group handler.
+
+        The handler receives a ``list`` of up to ``batch_size`` :class:`Message`
+        objects. Its offsets are committed after it returns, so a batch that raises
+        (or whose process dies) is delivered again: make handlers idempotent.
+        Handlers run when you call :meth:`App.run` or :meth:`App.run_once`; start
+        the same program several times to share the work between processes.
+
+        ``max_wait`` is how long one poll waits for new messages before checking
+        for rebalances and stop requests.
+        """
+        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
+            raise InvalidArgumentError("batch_size must be a positive int")
+        if not isinstance(group, str) or not group:
+            raise InvalidArgumentError("group must be a non-empty string")
+        if start not in ("earliest", "latest"):
+            raise InvalidArgumentError(f'start must be "earliest" or "latest", not {start!r}')
+        session = _millis(session_timeout, "session_timeout") / 1000
+
+        def register(fn: F) -> F:
+            handler: Handler = fn
+            self._app._runtime.add(
+                ConsumerService(
+                    app=self._app,
+                    topic=self.name,
+                    group=group,
+                    handler=handler,
+                    batch_size=batch_size,
+                    session_timeout=session,
+                    start=start,
+                    max_wait=max_wait,
+                )
+            )
+            return fn
+
+        return register
+
+    def group_info(self, group: str) -> GroupInfo:
+        """Members, assignment, committed offsets and lag of consumer group ``group``.
+
+        Raises :class:`~batchloom.errors.GroupNotFoundError` if the group never existed.
+        """
+        return group_info(self, group)
+
 
 def _topic_info(raw: dict[str, Any]) -> TopicInfo:
     return TopicInfo(
@@ -228,7 +319,9 @@ class App:
 
     def __init__(self, backend: Backend) -> None:
         self._backend = backend
-        self._finalizer = weakref.finalize(self, backend.close)
+        self._consumers: weakref.WeakSet[Consumer] = weakref.WeakSet()
+        self._runtime = Runtime()
+        self._finalizer = weakref.finalize(self, _close_app, self._consumers, backend)
 
     @property
     def path(self) -> Path:
@@ -311,6 +404,37 @@ class App:
         """Names of all topics, sorted."""
         return self._backend.topic_list()
 
+    def _track(self, consumer: Consumer) -> None:
+        self._consumers.add(consumer)
+
+    def groups(self) -> list[tuple[str, str]]:
+        """``(group, topic)`` for every consumer group in the store."""
+        return [(g, t) for g, t in self._backend.group("List", {})]
+
+    # -- running handlers ----------------------------------------------------
+
+    def run(self, *, timeout: Optional[float] = None) -> None:
+        """Run every registered handler until :meth:`stop`, Ctrl-C or SIGTERM.
+
+        Each ``@topic.consume`` handler runs in its own thread as a member of its
+        group. If a handler raises, everything stops (uncommitted messages are
+        delivered again next time) and the exception is re-raised here.
+        ``timeout`` stops the app after that many seconds.
+        """
+        self._runtime.run(until_idle=False, timeout=timeout)
+
+    def run_once(self, *, timeout: Optional[float] = None) -> dict[str, int]:
+        """Process everything available now, then return.
+
+        Returns the number of messages each handler processed. Useful for batch
+        jobs started by cron or a CI pipeline, and in tests.
+        """
+        return self._runtime.run(until_idle=True, timeout=timeout)
+
+    def stop(self) -> None:
+        """Ask :meth:`run` to stop after the batches in progress. Thread-safe."""
+        self._runtime.stop()
+
     def enforce_retention(self) -> int:
         """Delete segments past their topic's retention now; returns how many.
 
@@ -318,6 +442,12 @@ class App:
         inside :meth:`run`.
         """
         return self._backend.maintain()
+
+
+def _close_app(consumers: weakref.WeakSet[Consumer], backend: Backend) -> None:
+    for c in list(consumers):
+        c.close()
+    backend.close()
 
 
 def open(
@@ -335,8 +465,9 @@ def open(
             operating system: faster, and records still survive a process crash,
             but recent ones can be lost on power loss.
 
-    Only one :class:`App` can have a store open at a time; a second open raises
-    :class:`~batchloom.errors.StoreLockedError`.
+    Any number of processes can have the same store open at once: they share
+    topics and consumer groups. Use local disks only; network filesystems such as
+    NFS and SMB are not supported.
     """
     if durability not in ("batch", "os"):
         raise InvalidArgumentError(f'durability must be "batch" or "os", not {durability!r}')

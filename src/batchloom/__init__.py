@@ -8,6 +8,7 @@ from importlib.metadata import version as _dist_version
 from batchloom import errors
 from batchloom._bindings import core_version
 from batchloom.app import App, Message, Record, RecordMetadata, Topic, TopicInfo, open
+from batchloom.consumer import Consumer, GroupInfo, GroupMemberInfo
 
 try:
     __version__: str = _dist_version("batchloom")
@@ -16,6 +17,9 @@ except PackageNotFoundError:  # pragma: no cover - running from an uninstalled c
 
 __all__ = [
     "App",
+    "Consumer",
+    "GroupInfo",
+    "GroupMemberInfo",
     "Message",
     "Record",
     "RecordMetadata",

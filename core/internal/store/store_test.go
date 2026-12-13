@@ -343,9 +343,11 @@ func TestConcurrentAppendsGetUniqueContiguousOffsets(t *testing.T) {
 func TestOpenErrors(t *testing.T) {
 	dir := t.TempDir()
 	s := openT(t, dir)
-	if _, err := Open(dir, Options{}); KindOf(err) != KindStoreLocked {
-		t.Fatalf("second open: %v, want StoreLocked", err)
+	second, err := Open(dir, Options{})
+	if err != nil {
+		t.Fatalf("second open (shared mode): %v", err)
 	}
+	second.Close()
 	s.Close()
 	if _, err := s.TopicNames(); KindOf(err) != KindStoreClosed {
 		t.Fatalf("use after close: %v", err)

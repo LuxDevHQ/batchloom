@@ -13,7 +13,6 @@ from batchloom.errors import (
     InvalidArgumentError,
     NotAStoreError,
     StoreClosedError,
-    StoreLockedError,
     TopicNotFoundError,
 )
 
@@ -214,11 +213,13 @@ def test_retention_by_time_runs_on_open(tmp_path: Path) -> None:
         assert end == 101 and start > 0
 
 
-def test_store_lock_and_close(tmp_path: Path) -> None:
+def test_shared_open_and_close(tmp_path: Path) -> None:
     app = batchloom.open(tmp_path / "s")
-    with pytest.raises(StoreLockedError):
-        batchloom.open(tmp_path / "s")
     t = app.topic("t")
+    with batchloom.open(tmp_path / "s") as other:  # shared mode (D9)
+        other.topic("t").publish("from other")
+        assert [m.value for m in t.poll()] == ["from other"]
+        assert other.topics() == ["t"]
     app.close()
     app.close()  # idempotent
     assert app.closed

@@ -46,6 +46,8 @@ type Store struct {
 	mu     sync.RWMutex
 	topics map[string]*Topic
 	closed bool
+
+	now func() int64 // clock for group coordination, in Unix milliseconds
 }
 
 // Topic is a named set of partitions.
@@ -57,7 +59,9 @@ type Topic struct {
 }
 
 // Open opens the store at dir, creating it if dir does not exist or is empty.
-// Only one Store may have a directory open at a time (until M3 adds shared mode).
+// Any number of processes (and Stores within a process) may have a store open at
+// once (D9): the store LOCK is taken shared, and each partition serializes its
+// writers with its own file lock.
 func Open(dir string, opts Options) (*Store, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -70,14 +74,14 @@ func Open(dir string, opts Options) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := lockFile(lock); err != nil {
+	if err := lockFile(lock, false, false); err != nil {
 		lock.Close()
 		if errors.Is(err, errLocked) {
-			return nil, newErr(KindStoreLocked, "store %s is already open in another process or handle", abs)
+			return nil, newErr(KindStoreLocked, "store %s is locked for maintenance by another process", abs)
 		}
 		return nil, fmt.Errorf("lock %s: %w", abs, err)
 	}
-	s := &Store{dir: abs, opts: opts, lock: lock, topics: map[string]*Topic{}}
+	s := &Store{dir: abs, opts: opts, lock: lock, topics: map[string]*Topic{}, now: nowMillis}
 	if err := s.openMeta(); err != nil {
 		s.release()
 		return nil, err
@@ -154,37 +158,89 @@ func parseMarker(data []byte) (int, error) {
 	return 0, errors.New("marker file has no format line")
 }
 
-const metaSchemaVersion = 1
+const metaSchemaVersion = 2
+
+// metaMigrations[v] upgrades the schema from version v to v+1.
+var metaMigrations = []string{
+	0: `
+		CREATE TABLE IF NOT EXISTS topics (
+			name       TEXT PRIMARY KEY,
+			config     TEXT NOT NULL,
+			created_at INTEGER NOT NULL
+		);`,
+	1: `
+		CREATE TABLE group_state (
+			grp        TEXT NOT NULL,
+			topic      TEXT NOT NULL,
+			generation INTEGER NOT NULL,
+			members    TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			PRIMARY KEY (grp, topic)
+		);
+		CREATE TABLE group_members (
+			grp          TEXT NOT NULL,
+			topic        TEXT NOT NULL,
+			member       TEXT NOT NULL,
+			heartbeat_ms INTEGER NOT NULL,
+			session_ms   INTEGER NOT NULL,
+			joined_ms    INTEGER NOT NULL,
+			PRIMARY KEY (grp, topic, member)
+		);
+		CREATE TABLE group_partitions (
+			grp       TEXT NOT NULL,
+			topic     TEXT NOT NULL,
+			partition INTEGER NOT NULL,
+			target    TEXT NOT NULL,
+			owner     TEXT NOT NULL,
+			PRIMARY KEY (grp, topic, partition)
+		);
+		CREATE TABLE group_offsets (
+			grp          TEXT NOT NULL,
+			topic        TEXT NOT NULL,
+			partition    INTEGER NOT NULL,
+			next_offset  INTEGER NOT NULL,
+			committed_ms INTEGER NOT NULL,
+			PRIMARY KEY (grp, topic, partition)
+		);`,
+}
 
 func (s *Store) openMeta() error {
 	dsn := "file:" + filepath.ToSlash(filepath.Join(s.dir, metaName)) +
-		"?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)"
+		"?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=busy_timeout(30000)" +
+		"&_pragma=foreign_keys(1)&_pragma=fullfsync(1)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return err
 	}
 	db.SetMaxOpenConns(1)
 	s.meta = db
+	// Migrate in one immediate transaction, so concurrent openers queue up and the
+	// second one sees the finished schema.
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("open %s: %w", metaName, err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
 	var v int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
+	if err := tx.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
 		return fmt.Errorf("open %s: %w", metaName, err)
 	}
 	if v > metaSchemaVersion {
-		return newErr(KindIncompatibleStore, "%s has schema version %d; this build knows up to %d", metaName, v, metaSchemaVersion)
+		return newErr(KindIncompatibleStore, "%s has schema version %d; this build knows up to %d. Upgrade Batchloom.",
+			metaName, v, metaSchemaVersion)
 	}
-	if v == 0 {
-		_, err := db.Exec(`
-			CREATE TABLE IF NOT EXISTS topics (
-				name       TEXT PRIMARY KEY,
-				config     TEXT NOT NULL,
-				created_at INTEGER NOT NULL
-			);
-			PRAGMA user_version = 1;`)
-		if err != nil {
-			return fmt.Errorf("initialize %s: %w", metaName, err)
+	if v == metaSchemaVersion {
+		return nil
+	}
+	for ; v < metaSchemaVersion; v++ {
+		if _, err := tx.Exec(metaMigrations[v]); err != nil {
+			return fmt.Errorf("migrate %s to schema %d: %w", metaName, v+1, err)
 		}
 	}
-	return nil
+	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", metaSchemaVersion)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) loadTopics() error {
@@ -224,6 +280,33 @@ func (s *Store) loadTopics() error {
 	return nil
 }
 
+// topicLocked returns the named topic, opening it if another process created it
+// since this Store loaded its catalog. The caller holds s.mu exclusively.
+func (s *Store) topicLocked(name string) (*Topic, error) {
+	if t, ok := s.topics[name]; ok {
+		return t, nil
+	}
+	var raw string
+	var created int64
+	err := s.meta.QueryRow("SELECT config, created_at FROM topics WHERE name = ?", name).Scan(&raw, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, newErr(KindTopicNotFound, "topic %q does not exist", name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var cfg TopicConfig
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return nil, newErr(KindCorruptStore, "topic config %q: %v", raw, err)
+	}
+	t, err := s.openTopic(cfg, created)
+	if err != nil {
+		return nil, err
+	}
+	s.topics[name] = t
+	return t, nil
+}
+
 func (s *Store) openTopic(cfg TopicConfig, created int64) (*Topic, error) {
 	t := &Topic{Config: cfg, CreatedAt: created}
 	for i := 0; i < cfg.Partitions; i++ {
@@ -255,7 +338,11 @@ func (s *Store) CreateTopic(cfg TopicConfig, ifNotExists bool) (*Topic, bool, er
 	if err := s.checkOpen(); err != nil {
 		return nil, false, err
 	}
-	if t, ok := s.topics[cfg.Name]; ok {
+	existing := func() (*Topic, bool, error) {
+		t, err := s.topicLocked(cfg.Name)
+		if err != nil {
+			return nil, false, err
+		}
 		if !ifNotExists {
 			return nil, false, newErr(KindTopicExists, "topic %q already exists", cfg.Name)
 		}
@@ -266,6 +353,11 @@ func (s *Store) CreateTopic(cfg TopicConfig, ifNotExists bool) (*Topic, bool, er
 		}
 		return t, false, nil
 	}
+	if _, err := s.topicLocked(cfg.Name); err == nil {
+		return existing()
+	} else if KindOf(err) != KindTopicNotFound {
+		return nil, false, err
+	}
 	full, err := cfg.withDefaults()
 	if err != nil {
 		return nil, false, err
@@ -274,9 +366,13 @@ func (s *Store) CreateTopic(cfg TopicConfig, ifNotExists bool) (*Topic, bool, er
 	created := time.Now().UnixMilli()
 	// Metadata first: if the process dies before the directories exist, the next
 	// open creates them (openPartition uses MkdirAll).
-	if _, err := s.meta.Exec("INSERT INTO topics(name, config, created_at) VALUES (?, ?, ?)",
-		full.Name, string(raw), created); err != nil {
+	res, err := s.meta.Exec("INSERT INTO topics(name, config, created_at) VALUES (?, ?, ?) ON CONFLICT(name) DO NOTHING",
+		full.Name, string(raw), created)
+	if err != nil {
 		return nil, false, fmt.Errorf("record topic %s: %w", full.Name, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return existing() // another process created it first
 	}
 	t, err := s.openTopic(full, created)
 	if err != nil {
@@ -292,15 +388,21 @@ func (s *Store) CreateTopic(cfg TopicConfig, ifNotExists bool) (*Topic, bool, er
 // Topic returns the named topic.
 func (s *Store) Topic(name string) (*Topic, error) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	if err := s.checkOpen(); err != nil {
+		s.mu.RUnlock()
 		return nil, err
 	}
 	t, ok := s.topics[name]
-	if !ok {
-		return nil, newErr(KindTopicNotFound, "topic %q does not exist", name)
+	s.mu.RUnlock()
+	if ok {
+		return t, nil
 	}
-	return t, nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.checkOpen(); err != nil {
+		return nil, err
+	}
+	return s.topicLocked(name)
 }
 
 // TopicNames lists topics in name order.
@@ -310,12 +412,22 @@ func (s *Store) TopicNames() ([]string, error) {
 	if err := s.checkOpen(); err != nil {
 		return nil, err
 	}
-	names := make([]string, 0, len(s.topics))
-	for n := range s.topics {
+	// The catalog, not this Store's cache, so topics made by other processes show.
+	rows, err := s.meta.Query("SELECT name FROM topics ORDER BY name")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	names := []string{}
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	return names, nil
+	return names, rows.Err()
 }
 
 // AppendRecord is one record to append; Partition -1 lets the store choose.
@@ -434,9 +546,18 @@ func (s *Store) Offsets(topic string) ([]PartitionOffsets, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err := s.checkOpen(); err != nil {
+		return nil, err
+	}
 	out := make([]PartitionOffsets, len(t.partitions))
 	for i, p := range t.partitions {
-		out[i].Start, out[i].End = p.offsets()
+		start, end, err := p.offsets()
+		if err != nil {
+			return nil, err
+		}
+		out[i].Start, out[i].End = start, end
 	}
 	return out, nil
 }

@@ -6,6 +6,28 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added — M3: consumer groups and multi-process stores
+- Any number of processes can open the same store at once. Each partition serializes
+  writers with its own file lock, and every process picks up appends, segment rolls and
+  retention deletes made by the others.
+- Consumer groups: `topic.consumer(group, session_timeout=, start="earliest"|"latest")`
+  returns a `Consumer` with `poll()`, `commit()`, `assignment`, `pending`, `close()`.
+  Members heartbeat from a background thread; a member that stops is evicted after
+  `session_timeout`.
+- Deterministic sticky assignment. A partition moves to its new member only after the
+  old one finishes its batch and releases it, or is evicted, so no partition has two
+  live owners. A commit by a non-owner raises `StaleGenerationError`.
+- `@topic.consume(group=, batch_size=)` handlers, run by `app.run()` (until `stop()`,
+  Ctrl-C or SIGTERM) or `app.run_once()` (drain what is available, then return).
+  Offsets are committed after the handler returns (at-least-once).
+- `topic.group_info(group)` (members, committed offsets, lag) and `app.groups()`.
+- New errors: `GroupNotFoundError`; `StaleGenerationError` is now raised.
+
+### Changed
+- Opening a store that is already open no longer raises `StoreLockedError`.
+- The metadata schema moves to version 2 (adds group tables). Stores are upgraded
+  automatically on open; older Batchloom versions refuse an upgraded store.
+
 ## [0.1.0a2] - 2026-12-12
 
 Documentation release: no code changes.

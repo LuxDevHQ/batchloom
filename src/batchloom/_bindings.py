@@ -23,9 +23,11 @@ from batchloom.errors import (
     CoreError,
     CoreLibraryError,
     CorruptStoreError,
+    GroupNotFoundError,
     IncompatibleStoreError,
     InvalidArgumentError,
     NotAStoreError,
+    StaleGenerationError,
     StoreClosedError,
     StoreLockedError,
     TopicExistsError,
@@ -54,6 +56,13 @@ CALL_EXPORTS = (
     "TopicList",
     "LogAppend",
     "LogPoll",
+    "GroupJoin",
+    "GroupSync",
+    "GroupCommit",
+    "GroupLeave",
+    "GroupSetOffsets",
+    "GroupDescribe",
+    "GroupList",
 )
 
 #: Names exported by the core, with (argtypes, restype).
@@ -74,6 +83,8 @@ _ERROR_KINDS: dict[str, type[BatchloomError]] = {
     "NotAStore": NotAStoreError,
     "StoreClosed": StoreClosedError,
     "CorruptStore": CorruptStoreError,
+    "StaleGeneration": StaleGenerationError,
+    "GroupNotFound": GroupNotFoundError,
 }
 
 _ENV_OVERRIDE = "BATCHLOOM_CORE_LIB"

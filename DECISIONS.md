@@ -70,10 +70,26 @@ Metadata covers topic configs, consumer-group membership and offsets, pipeline r
 At-least-once. Offsets are committed after the handler returns successfully, so a crash between processing and commit redelivers. Handlers should be idempotent, and the docs will say so prominently.
 
 ## D9 — Multi-process consumer groups without a server
-**Status:** Proposed
-- Each process opens the store in shared mode. Group coordination state lives in metadata, and every mutation happens under a short exclusive lock on `meta/`.
-- Members register, heartbeat on a configurable interval, and are evicted after `session_timeout`. Assignment is sticky-range and deterministic (sorted member IDs), recomputed with a generation number on membership change.
-- A member polls only partitions it owns in the current generation. A commit from a stale generation is rejected (`batchloom.errors.StaleGenerationError`), which prevents double-processing after a rebalance.
+**Status:** Accepted (13 Dec 2026, built in M3)
+- Every process opens the store in shared mode (shared lock on `LOCK`). Each partition
+  has its own `LOCK` file: appends, rolls, retention and recovery take it exclusively.
+  Before using a partition, a process refreshes its in-memory view: it scans records
+  appended past its known end (CRC-checked, so a write in progress is never read), opens
+  segments rolled by others, and drops segments deleted by others. Only the lock holder
+  truncates a torn tail.
+- Group state lives in `meta.db` (schema v2) and every change is one immediate SQLite
+  transaction. Members register, heartbeat on an interval (default a third of
+  `session_timeout`) and are evicted after `session_timeout`.
+- Each partition has a *target* (from the assignment) and an *owner* (allowed to process
+  it now). Assignment is sticky and deterministic over sorted member IDs and bumps the
+  generation on every membership change. A partition passes to its target only once the
+  owner releases it between batches (on its next poll) or is evicted. So no two live
+  members own a partition at once, and a commit from a non-owner is refused with
+  `StaleGenerationError`.
+- The generation is kept for observability; ownership, not the generation number, is what
+  commits are checked against.
+- Windows cannot delete a file another process has open, so there retention may postpone
+  deleting a segment until the other processes have closed it.
 - Local filesystems only. NFS and SMB are documented as unsupported.
 
 ## D10 — Pipelines are traced into a task graph

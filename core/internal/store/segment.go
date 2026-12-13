@@ -65,7 +65,11 @@ func createSegment(dir string, base, indexInterval int64) (*segment, error) {
 // fullScan re-reads and verifies the whole log and rebuilds the index; it is used
 // for the active (last) segment, the only one a crash can leave torn. Otherwise the
 // index is trusted and only the records after its last entry are verified.
-func openSegment(dir string, base, indexInterval int64, fullScan bool) (*segment, error) {
+//
+// mutate allows recovery to change files: truncate a torn tail and rewrite the
+// index. Only a caller holding the partition's file lock may pass it; others build
+// their view in memory and leave the files to the lock holder.
+func openSegment(dir string, base, indexInterval int64, fullScan, mutate bool) (*segment, error) {
 	s := &segment{dir: dir, base: base, next: base, indexInterval: indexInterval}
 	var err error
 	if s.log, err = os.OpenFile(s.logPath(), os.O_RDWR, 0o644); err != nil {
@@ -75,14 +79,14 @@ func openSegment(dir string, base, indexInterval int64, fullScan bool) (*segment
 		s.log.Close()
 		return nil, err
 	}
-	if err := s.recover(fullScan); err != nil {
+	if err := s.recover(fullScan, mutate); err != nil {
 		s.close()
 		return nil, err
 	}
 	return s, nil
 }
 
-func (s *segment) recover(fullScan bool) error {
+func (s *segment) recover(fullScan, mutate bool) error {
 	st, err := s.log.Stat()
 	if err != nil {
 		return err
@@ -136,7 +140,7 @@ func (s *segment) recover(fullScan bool) error {
 	s.size = pos
 	s.next = expect
 
-	if pos < fileSize {
+	if pos < fileSize && mutate {
 		if err := s.log.Truncate(pos); err != nil {
 			return fmt.Errorf("truncate torn tail of %s: %w", s.logPath(), err)
 		}
@@ -144,11 +148,11 @@ func (s *segment) recover(fullScan bool) error {
 			return err
 		}
 	}
-	if rebuild {
+	if rebuild && mutate {
 		if err := s.writeIndex(); err != nil {
 			return err
 		}
-	} else if s.size > 0 && s.minTs == 0 {
+	} else if !rebuild && s.size > 0 && s.minTs == 0 {
 		// The index was trusted, so the first record was not scanned; read it for minTs.
 		if rec, _, err := r.readAt(0); err == nil {
 			s.minTs = rec.Timestamp
@@ -158,6 +162,50 @@ func (s *segment) recover(fullScan bool) error {
 	// closed segment can only matter if timestamps went backwards, which retention
 	// tolerates (it errs on the side of keeping data).
 	return nil
+}
+
+// catchUp extends the in-memory view with records another process appended
+// since this one last looked. It returns true if anything was added. Bytes after
+// the last complete record are left alone unless truncateTorn is set: they may be
+// a write still in progress, which only the holder of the partition lock can rule
+// out. Index entries are built in memory only; the writer maintains the .idx file.
+func (s *segment) catchUp(truncateTorn bool) (bool, error) {
+	st, err := s.log.Stat()
+	if err != nil {
+		return false, err
+	}
+	fileSize := st.Size()
+	if fileSize <= s.size {
+		return false, nil
+	}
+	r := newSegmentReader(s.log, fileSize)
+	pos, expect := s.size, s.next
+	for {
+		rec, n, err := r.readAt(pos)
+		if err != nil || rec.Offset != expect {
+			break
+		}
+		if pos == 0 {
+			s.minTs = rec.Timestamp
+		}
+		if rec.Timestamp > s.maxTs {
+			s.maxTs = rec.Timestamp
+		}
+		s.maybeIndex(rec.Offset, pos, n)
+		pos += n
+		expect++
+	}
+	grew := pos > s.size
+	s.size, s.next = pos, expect
+	if pos < fileSize && truncateTorn {
+		if err := s.log.Truncate(pos); err != nil {
+			return grew, fmt.Errorf("truncate torn tail of %s: %w", s.logPath(), err)
+		}
+		if err := syncFile(s.log); err != nil {
+			return grew, err
+		}
+	}
+	return grew, nil
 }
 
 // loadIndex reads the .idx file and keeps only entries that are consistent.

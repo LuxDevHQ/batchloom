@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Durability controls when appended records are forced to stable storage (D7).
@@ -25,8 +26,12 @@ const (
 
 // partition is one append-only log made of segments. The last segment is active.
 //
-// Appends hold mu exclusively; reads hold it shared, so a read never sees a
-// half-written record and a segment is never deleted under a reader.
+// Within a process, appends hold mu exclusively and reads hold it shared, so a read
+// never sees a half-written record and a segment is never deleted under a reader.
+//
+// Across processes (D9), every change to the files (append, roll, retention,
+// recovery) happens under an exclusive lock on the partition's LOCK file, and each
+// process refreshes its in-memory view from the files before using it.
 type partition struct {
 	mu   sync.RWMutex
 	dir  string
@@ -34,20 +39,39 @@ type partition struct {
 	cfg  *TopicConfig
 	dur  Durability
 	segs []*segment
+	lock *os.File
+
+	lastVanishCheck time.Time
 }
+
+const partitionLockName = "LOCK"
+
+// vanishCheckEvery bounds how often a partition looks for segments that another
+// process deleted by retention.
+const vanishCheckEvery = time.Second
 
 func openPartition(dir string, id int, cfg *TopicConfig, dur Durability) (*partition, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	p := &partition{dir: dir, id: id, cfg: cfg, dur: dur}
+	lock, err := os.OpenFile(filepath.Join(dir, partitionLockName), os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	p := &partition{dir: dir, id: id, cfg: cfg, dur: dur, lock: lock}
+	if err := lockFile(lock, true, true); err != nil {
+		lock.Close()
+		return nil, fmt.Errorf("lock %s: %w", dir, err)
+	}
+	defer unlockFile(lock)
 	bases, err := listSegmentBases(dir)
 	if err != nil {
+		lock.Close()
 		return nil, err
 	}
 	for i, base := range bases {
 		active := i == len(bases)-1
-		s, err := openSegment(dir, base, cfg.IndexIntervalBytes, active)
+		s, err := openSegment(dir, base, cfg.IndexIntervalBytes, active, true)
 		if err != nil {
 			p.close()
 			return nil, fmt.Errorf("open segment %d of %s: %w", base, dir, err)
@@ -57,6 +81,7 @@ func openPartition(dir string, id int, cfg *TopicConfig, dur Durability) (*parti
 	if len(p.segs) == 0 {
 		s, err := createSegment(dir, 0, cfg.IndexIntervalBytes)
 		if err != nil {
+			lock.Close()
 			return nil, err
 		}
 		p.segs = append(p.segs, s)
@@ -93,13 +118,85 @@ func listSegmentBases(dir string) ([]int64, error) {
 
 func (p *partition) active() *segment { return p.segs[len(p.segs)-1] }
 
+// refreshLocked brings the in-memory view up to date with what other processes
+// wrote. The caller holds p.mu exclusively; writer means it also holds the file
+// lock, so a torn tail can only be left by a crashed writer and is truncated.
+func (p *partition) refreshLocked(writer bool) error {
+	for {
+		s := p.active()
+		if _, err := s.catchUp(writer); err != nil {
+			return err
+		}
+		// Another process rolled: the next segment starts at this one's end. Only a
+		// non-empty segment is ever rolled.
+		if s.next == s.base {
+			break
+		}
+		next := filepath.Join(p.dir, segmentName(s.next, ".log"))
+		if _, err := os.Stat(next); err != nil {
+			break
+		}
+		ns, err := openSegment(p.dir, s.next, p.cfg.IndexIntervalBytes, true, false)
+		if err != nil {
+			return fmt.Errorf("open segment %d of %s: %w", s.next, p.dir, err)
+		}
+		p.segs = append(p.segs, ns)
+	}
+	if writer || time.Since(p.lastVanishCheck) >= vanishCheckEvery {
+		p.lastVanishCheck = time.Now()
+		// Another process deleted old segments by retention.
+		for len(p.segs) > 1 {
+			if _, err := os.Stat(p.segs[0].logPath()); !errors.Is(err, os.ErrNotExist) {
+				break
+			}
+			_ = p.segs[0].close()
+			p.segs = p.segs[1:]
+		}
+	}
+	return nil
+}
+
+// withFileLock runs fn holding p.mu and the cross-process partition lock, with the
+// view refreshed first.
+func (p *partition) withFileLock(fn func() error) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.segs == nil {
+		return newErr(KindStoreClosed, "partition %s is closed", p.dir)
+	}
+	if err := lockFile(p.lock, true, true); err != nil {
+		return fmt.Errorf("lock %s: %w", p.dir, err)
+	}
+	defer unlockFile(p.lock)
+	if err := p.refreshLocked(true); err != nil {
+		return err
+	}
+	return fn()
+}
+
+// refresh updates the view without taking the file lock (for readers).
+func (p *partition) refresh() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.segs == nil {
+		return newErr(KindStoreClosed, "partition %s is closed", p.dir)
+	}
+	return p.refreshLocked(false)
+}
+
 // startOffset is the first offset still in the log; endOffset is the next offset
 // to be assigned. The partition holds endOffset-startOffset records (fewer if
 // recovery left gaps).
-func (p *partition) offsets() (start, end int64) {
+func (p *partition) offsets() (start, end int64, err error) {
+	if err := p.refresh(); err != nil {
+		return 0, 0, err
+	}
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	return p.startLocked(), p.active().next
+	if p.segs == nil {
+		return 0, 0, newErr(KindStoreClosed, "partition %s is closed", p.dir)
+	}
+	return p.startLocked(), p.active().next, nil
 }
 
 func (p *partition) startLocked() int64 {
@@ -113,10 +210,16 @@ func (p *partition) startLocked() int64 {
 
 // appendBatch appends records in order and returns the offset of each.
 // Each record's Timestamp must already be set.
-func (p *partition) appendBatch(recs []*Record, nowMs int64) ([]int64, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+func (p *partition) appendBatch(recs []*Record, nowMs int64) (offsets []int64, err error) {
+	err = p.withFileLock(func() error {
+		var e error
+		offsets, e = p.appendLocked(recs, nowMs)
+		return e
+	})
+	return offsets, err
+}
 
+func (p *partition) appendLocked(recs []*Record, nowMs int64) ([]int64, error) {
 	offsets := make([]int64, len(recs))
 	var buf, ixBuf []byte
 	flush := func(s *segment) error {
@@ -239,8 +342,14 @@ type readResult struct {
 // maxBytes of record data have been collected, but always returns at least one
 // record when one is available.
 func (p *partition) read(offset int64, maxRecords int, maxBytes int64) (readResult, error) {
+	if err := p.refresh(); err != nil {
+		return readResult{}, err
+	}
 	p.mu.RLock()
 	defer p.mu.RUnlock()
+	if p.segs == nil {
+		return readResult{}, newErr(KindStoreClosed, "partition %s is closed", p.dir)
+	}
 	res := readResult{Start: p.startLocked(), End: p.active().next}
 	if offset < res.Start {
 		offset = res.Start
@@ -285,9 +394,16 @@ func (p *partition) read(offset int64, maxRecords int, maxBytes int64) (readResu
 
 // enforceRetention deletes sealed segments that are past the time or size limit.
 // The active segment is never deleted. It returns the number of segments removed.
-func (p *partition) enforceRetention(nowMs int64) (int, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+func (p *partition) enforceRetention(nowMs int64) (removed int, err error) {
+	err = p.withFileLock(func() error {
+		var e error
+		removed, e = p.retentionLocked(nowMs)
+		return e
+	})
+	return removed, err
+}
+
+func (p *partition) retentionLocked(nowMs int64) (int, error) {
 	var total int64
 	for _, s := range p.segs {
 		total += s.size
@@ -302,7 +418,17 @@ func (p *partition) enforceRetention(nowMs int64) (int, error) {
 			break
 		}
 		if err := s.remove(); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return removed, err
+			if !isFileBusy(err) {
+				return removed, err
+			}
+			// Windows: another process still has the file open. Reopen it and try
+			// again on a later pass.
+			again, oerr := openSegment(p.dir, s.base, p.cfg.IndexIntervalBytes, false, true)
+			if oerr != nil {
+				return removed, errors.Join(err, oerr)
+			}
+			p.segs[0] = again
+			break
 		}
 		total -= s.size
 		p.segs = p.segs[1:]
@@ -327,6 +453,7 @@ func (p *partition) close() error {
 		errs = append(errs, s.close())
 	}
 	p.segs = nil
+	errs = append(errs, p.lock.Close())
 	return errors.Join(errs...)
 }
 
