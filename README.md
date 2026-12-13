@@ -26,10 +26,10 @@ with batchloom.open("./data") as app:
         print(msg.offset, msg.value)   # 0 {'hello': 'world'}
 ```
 
-> **Status: alpha (0.1.0a2 on PyPI).** The event log works and is tested on Linux, macOS
-> and Windows. This branch adds the pipeline scheduler, which is **not released yet**;
-> consumer groups are built but still being hardened (see [Roadmap](#roadmap)). The
-> on-disk format is versioned, but the Python API can still change before 0.1.0.
+> **Status: alpha (0.1.0a3).** The event log, consumer groups and the pipeline scheduler
+> work and are tested on Linux, macOS and Windows. Event-triggered pipelines, backfills
+> and a CLI are next (see [Roadmap](#roadmap)). The on-disk format is versioned and older
+> stores are upgraded on open, but the Python API can still change before 0.1.0.
 
 ## Contents
 
@@ -39,7 +39,7 @@ with batchloom.open("./data") as app:
   - [Publish and read](#publish-and-read)
   - [Keys and partitions](#keys-and-partitions)
   - [Batch publishing](#batch-publishing)
-  - [A resumable consumer loop](#a-resumable-consumer-loop)
+  - [Consumer groups](#consumer-groups)
   - [Headers, timestamps and raw bytes](#headers-timestamps-and-raw-bytes)
   - [Retention](#retention)
   - [Durability](#durability)
@@ -147,46 +147,57 @@ clicks.publish_many(
 )
 ```
 
-### A resumable consumer loop
+### Consumer groups
 
-`poll` returns up to `max_records` messages starting at an offset. To keep reading, poll
-again from the last offset plus one. If you save that position, a restarted process
-continues where it stopped:
+A consumer group reads a topic once between all its members. Each partition belongs to
+one member at a time, and the group stores how far it has read (its committed offsets)
+in the store, so a restarted program continues where the group stopped.
 
 ```python
-import json
-import pathlib
-import time
-
 import batchloom
 
-POSITIONS = pathlib.Path("positions.json")
+app = batchloom.open("./data")
+orders = app.topic("orders", partitions=4)
 
 
-def handle(msg):
-    print(f"p{msg.partition}@{msg.offset}: {msg.value}")
+@orders.consume(group="billing", batch_size=100)
+def bill(batch):
+    for msg in batch:
+        print(f"billing order {msg.value} from partition {msg.partition}")
 
 
-with batchloom.open("./data") as app:
-    orders = app.topic("orders")
-    pos = json.loads(POSITIONS.read_text()) if POSITIONS.exists() else {}
-
-    while True:
-        idle = True
-        for p in range(orders.partitions):
-            batch = orders.poll(p, pos.get(str(p), 0), max_records=500)
-            for msg in batch:
-                handle(msg)
-            if batch:
-                pos[str(p)] = batch[-1].offset + 1
-                POSITIONS.write_text(json.dumps(pos))
-                idle = False
-        if idle:
-            time.sleep(0.5)
+if __name__ == "__main__":
+    app.run()      # until Ctrl-C / SIGTERM; or app.run_once() to drain and return
 ```
 
-Consumer groups, planned for the next release, will store these positions inside the store
-and share partitions between processes automatically.
+- **Several processes.** Start the same program three times and the three processes
+  split the four partitions between them. Any number of processes can open one store at
+  the same time (local disks only; not NFS or SMB).
+- **Failover.** If a process stops or dies, its partitions move to the others. A clean
+  stop hands them over at once; a crashed process's partitions move once it misses
+  heartbeats for `session_timeout` (10 s by default).
+- **Handover between batches.** A partition changes owner only between batches, so two
+  live members never process the same partition at the same time.
+- **At-least-once delivery.** Offsets are committed after the handler returns. A batch
+  whose handler raises, or whose process dies before the commit, is delivered again, so
+  make handlers idempotent. If a handler raises, `app.run()` stops and re-raises the
+  exception.
+- **Starting position.** `start="earliest"` (the default) reads a new group from the
+  oldest retained message; `start="latest"` only reads messages published after the group
+  first starts.
+
+For full control, use a `Consumer` directly:
+
+```python
+with orders.consumer("audit") as consumer:
+    batch = consumer.poll(500, timeout=1.0)   # messages from this member's partitions
+    for msg in batch:
+        ...
+    consumer.commit()                          # record that these are done
+
+info = orders.group_info("audit")
+print(info.members, info.committed, info.lag)
+```
 
 ### Headers, timestamps and raw bytes
 
@@ -269,19 +280,22 @@ All errors subclass `batchloom.errors.BatchloomError`:
 
 ```python
 import batchloom
-from batchloom.errors import StoreLockedError
+from batchloom.errors import InvalidArgumentError
 
 app = batchloom.open("./data")
+app.topic("sensors", partitions=2)
 try:
-    batchloom.open("./data")          # a second open of the same store
-except StoreLockedError as exc:
-    print(exc)                        # store ./data is already open in another process or handle
+    app.topic("sensors", partitions=4)   # settings differ from the existing topic
+except InvalidArgumentError as exc:
+    print(exc)                           # topic "sensors" exists with 2 partitions; changing ...
 ```
 
 | Exception | Raised when |
 |---|---|
 | `InvalidArgumentError` (also a `ValueError`) | A bad argument, an unserializable value, or changed topic settings |
-| `StoreLockedError` | Another `App` or process already has the store open |
+| `StaleGenerationError` | `Consumer.commit()` for partitions this member no longer owns (nothing is committed) |
+| `GroupNotFoundError` (also a `LookupError`) | `group_info()` for a group that never existed |
+| `StoreLockedError` | Reserved for future exclusive maintenance; opening a store twice is allowed since 0.1.0a3 |
 | `StoreClosedError` | Using an `App` after `close()` |
 | `NotAStoreError` | Opening a non-empty directory that isn't a Batchloom store |
 | `IncompatibleStoreError` | Opening a store written by a newer, incompatible format version |
@@ -289,8 +303,6 @@ except StoreLockedError as exc:
 | `CoreLibraryError` (also an `ImportError`) | The compiled core can't load, for example on Alpine/musl |
 
 ## Pipelines and scheduled tasks
-
-> Not released yet: this section describes the scheduler on the `phase-4-scheduler` branch.
 
 A **task** is a Python function with retry and timeout rules. A **pipeline** strings
 tasks together; Batchloom runs it on a cron schedule or when you trigger it, passes
@@ -428,6 +440,7 @@ Opens or creates a store. Use it as a context manager, or call `close()`. `execu
 - `result(run_id, task) -> Any`, which raises `TaskFailedError` for failed or skipped tasks.
 - `pipelines() -> list[PipelineInfo]`
 - `run(*, timeout=None, task_lease=30.0, tick_interval=1.0)`, `run_once(...)`, `stop()`
+- `groups() -> list[tuple[str, str]]` returns `(group, topic)` for every consumer group.
 
 **`batchloom.current_run() -> RunContext`** inside a task gives `pipeline`, `run_id`, `task`,
 `attempt`, `kind`, `logical_time` and `params`.
@@ -439,7 +452,15 @@ Opens or creates a store. Use it as a context manager, or call `close()`. `execu
 - `poll(partition=0, offset=0, *, max_records=500, max_bytes=8 MiB) -> list[Message]`
 - `info() -> TopicInfo`
 - `offsets() -> list[tuple[int, int]]`
+- `consumer(group, *, session_timeout=10.0, start="earliest", heartbeat_interval=None) -> Consumer`
+- `consume(group, *, batch_size=100, session_timeout=10.0, start="earliest", max_wait=1.0)` is a decorator
+  that registers a handler run by `App.run()` and `App.run_once()`.
+- `group_info(group) -> GroupInfo`
 - The attributes `name` and `partitions`.
+
+**`Consumer`**: `poll(max_records=500, *, timeout=0.0)`, `commit()`, `close()`, `committed()`,
+`caught_up()`, `position(partition)`, and the read-only `assignment`, `pending`,
+`generation`, `member_id` and `closed`.
 
 **Data classes**
 
@@ -450,6 +471,9 @@ Opens or creates a store. Use it as a context manager, or call `close()`. `execu
 - `RunInfo`: `id`, `pipeline`, `kind`, `status`, `logical_time`, `created_at`, `finished_at`,
   `params`, `tasks` (a list of `TaskRunInfo`), `done`
 - `TaskRunInfo`: `task`, `function`, `status`, `attempt`, `started_at`, `finished_at`, `error`
+- `GroupInfo`: `group`, `topic`, `generation`, `created_at`, `members` (a list of `GroupMemberInfo`:
+  `id`, `joined_at`, `last_heartbeat`, `session_timeout`, `owned`, `assigned`), `committed`,
+  `lag`, `total_lag`
 - `PipelineInfo`: `name`, `schedule`, `timezone`, `catchup`, `tasks`, `next_run`, `updated_at`
 
 Scheduler errors: `PipelineNotFoundError`, `RunNotFoundError`, `TaskNotFoundError`, and
@@ -462,12 +486,13 @@ The package is fully typed (`py.typed`), and the Go core releases the GIL while 
 ```
 data/
 ├── BATCHLOOM          # format marker and version
-├── LOCK               # held while the store is open
+├── LOCK               # held (shared) while the store is open
 ├── meta.db            # topics, groups, pipelines and runs (SQLite, WAL)
 ├── results/           # task results larger than 256 KiB
 └── topics/
     └── orders/
         ├── 0/
+        │   ├── LOCK                       # serializes writers across processes
         │   ├── 00000000000000000000.log   # records, each with a CRC32C checksum
         │   └── 00000000000000000000.idx   # sparse offset index
         └── 1/ …
@@ -492,9 +517,8 @@ loaded as a shared library on musl. In Docker, use a glibc image such as `python
 
 | Version | Feature |
 |---|---|
-| 0.1.0a2 | Durable partitioned log, retention, crash recovery, wheels for 5 platforms (**this release**) |
-| next | **Consumer groups**: committed offsets kept in the store, partition sharing across processes, `@topic.consume(group=...)` (built; hardening and docs in progress) |
-| next | **Pipelines**: cron-scheduled and triggered pipelines with retries, timeouts and crash recovery (built on `phase-4-scheduler`, awaiting review) |
+| 0.1.0a2 | Durable partitioned log, retention, crash recovery, wheels for 5 platforms |
+| 0.1.0a3 | **Consumer groups** across processes and **pipelines** with cron schedules, retries, timeouts and crash recovery (**this release**) |
 | next | Event-triggered pipelines (`@app.pipeline(trigger=topic)`) and backfills |
 | later | CLI tools for inspecting topics, groups and runs |
 

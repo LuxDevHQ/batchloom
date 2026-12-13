@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0a3] - 2026-12-13
+
+Consumer groups across processes (M3) and the pipeline scheduler (M4).
+
+### Breaking
+- **A store can be opened more than once.** Opening a store that is already open, by
+  another `App` or another process, no longer raises `StoreLockedError`. Stores now open in
+  shared mode, so several processes can share topics, consumer groups and pipelines (D9).
+  Code that relied on `StoreLockedError` to stop a second copy of a program from
+  running needs its own guard. The choice between shared-by-default and an opt-in
+  `shared=True` is still open (docs/design/consumer-groups.md) and may change before 0.1.0.
+- **Upgraded stores can't be opened by older releases.** Stores opened by this release are
+  upgraded to meta schema 3, and 0.1.0a1/a2 then refuse them with `IncompatibleStoreError`.
+
 ### Added — M4: scheduler, tasks and pipelines
 - `@app.task(retries=, retry_delay=, timeout=, executor="thread"|"process", serializer="msgpack"|"pickle")`
   and `@app.pipeline(schedule=, timezone=, catchup=)`. The pipeline body is traced into a
@@ -48,9 +62,15 @@ All notable changes to this project are documented here. The format follows
 - New errors: `GroupNotFoundError`; `StaleGenerationError` is now raised.
 
 ### Changed
-- Opening a store that is already open no longer raises `StoreLockedError`.
 - The metadata schema moves to version 2 (adds group tables). Stores are upgraded
   automatically on open; older Batchloom versions refuse an upgraded store.
+
+### Tests
+- Fault tests for shared stores: one of two writers on the same partition is killed with
+  SIGKILL mid-append, and no acknowledged record is lost; a torn tail left by a dead
+  writer is ignored by readers and repaired by the next writer (Go and Python).
+- Pipelines: kill -9 of a worker mid-task (the task is retried after its lease expires),
+  and two schedulers on one store creating each slot exactly once.
 
 ## [0.1.0a2] - 2026-12-12
 
